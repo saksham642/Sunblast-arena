@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArenaEngine, type HudSnapshot } from './game/arenaEngine';
 import type { GameMode, GamePhase, WeaponId } from './game/shared/types';
+import type { QualityPreset } from './game/shared/qualitySettings';
 import { TitleOverlay } from './components/TitleOverlay';
 import { ArenaHud } from './components/ArenaHud';
 import { StatusModal } from './components/StatusModal';
@@ -14,8 +15,21 @@ function getInitialQueryParams(): { roomId: string; autostart: boolean; mode: Ga
   return { roomId, autostart, mode };
 }
 
+function getSavedQuality(): QualityPreset {
+  try {
+    const saved = localStorage.getItem('sunblast_quality');
+    if (saved === 'auto' || saved === 'low' || saved === 'medium' || saved === 'high') {
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'auto';
+}
+
 export default function App() {
   const initial = useRef(getInitialQueryParams());
+  const initialQuality = useRef(getSavedQuality());
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<ArenaEngine | null>(null);
 
@@ -28,6 +42,7 @@ export default function App() {
   });
   const [roomId, setRoomId] = useState<string>(initial.current.roomId);
   const [mode, setMode] = useState<GameMode>(initial.current.mode);
+  const [qualityPreset, setQualityPreset] = useState<QualityPreset>(initialQuality.current);
   const [phase, setPhase] = useState<GamePhase>('title');
   const [muted, setMuted] = useState<boolean>(false);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
@@ -40,6 +55,7 @@ export default function App() {
 
     const engine = new ArenaEngine(
       mount,
+      initialQuality.current,
       (snapshot) => setHud(snapshot),
       (nextPhase) => setPhase(nextPhase),
     );
@@ -74,6 +90,16 @@ export default function App() {
     });
   };
 
+  const handleQualityChange = (next: QualityPreset) => {
+    setQualityPreset(next);
+    try {
+      localStorage.setItem('sunblast_quality', next);
+    } catch {
+      // ignore storage errors
+    }
+    engineRef.current?.setQualityPreset(next);
+  };
+
   const handleToggleMute = () => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -102,6 +128,8 @@ export default function App() {
     engineRef.current?.returnToTitle();
   };
 
+  const activeTier = hud?.activeQualityTier ?? 'low';
+
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#0e1520]">
       {/* Isolated WebGL canvas host outside sibling React HUD overlays */}
@@ -116,9 +144,12 @@ export default function App() {
           playerName={playerName}
           roomId={roomId}
           mode={mode}
+          qualityPreset={qualityPreset}
+          activeQualityTier={activeTier}
           onPlayerNameChange={setPlayerName}
           onRoomIdChange={setRoomId}
           onModeChange={setMode}
+          onQualityChange={handleQualityChange}
           onStart={handleStart}
         />
       )}
@@ -139,6 +170,9 @@ export default function App() {
           phase={phase}
           results={hud?.results ?? null}
           roomId={hud?.roomId ?? roomId}
+          qualityPreset={qualityPreset}
+          activeQualityTier={activeTier}
+          onQualityChange={handleQualityChange}
           onResume={handleTogglePause}
           onRematch={handleRematch}
           onReturnTitle={handleReturnTitle}

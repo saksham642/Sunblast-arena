@@ -214,3 +214,52 @@ test('bot archetypes exhibit distinct tactical behaviors (brawler closes, ranger
   assert.equal(r1.fired, false, 'Ranger must telegraph before firing');
   assert.ok(ranger.telegraphing && ranger.telegraphing.progress > 0, 'Ranger should expose active telegraph state');
 });
+
+import {
+  computeEffectivePixelRatio,
+  detectRecommendedQuality,
+  evaluateAdaptiveStep,
+  QUALITY_CONFIGS,
+} from './qualitySettings';
+
+test('hardware probe defaults integrated laptops and low-core devices to low tier', () => {
+  assert.equal(
+    detectRecommendedQuality({
+      gpuRenderer: 'ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11)',
+      hardwareConcurrency: 8,
+      isSoftwareGl: false,
+      isMobileViewport: false,
+    }),
+    'low',
+  );
+  assert.equal(
+    detectRecommendedQuality({
+      gpuRenderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11)',
+      hardwareConcurrency: 12,
+      isSoftwareGl: false,
+      isMobileViewport: false,
+    }),
+    'high',
+  );
+  assert.equal(
+    detectRecommendedQuality({
+      gpuRenderer: 'Unknown GPU',
+      hardwareConcurrency: 4,
+      deviceMemoryGb: 4,
+      isSoftwareGl: false,
+      isMobileViewport: false,
+    }),
+    'low',
+  );
+});
+
+test('adaptive FPS governor steps down tier on sustained slow frames and clamps pixel ratio', () => {
+  assert.equal(evaluateAdaptiveStep('high', 35, 2.5), 'medium');
+  assert.equal(evaluateAdaptiveStep('medium', 35, 2.5), 'low');
+  assert.equal(evaluateAdaptiveStep('high', 35, 1.0), 'high'); // not sustained long enough
+  assert.equal(evaluateAdaptiveStep('high', 16, 4.0), 'high'); // 60 FPS stays high
+
+  assert.equal(computeEffectivePixelRatio(2, QUALITY_CONFIGS.low, false), 0.85);
+  assert.equal(computeEffectivePixelRatio(2, QUALITY_CONFIGS.medium, false), 1.25);
+  assert.equal(computeEffectivePixelRatio(2, QUALITY_CONFIGS.high, true), 1);
+});

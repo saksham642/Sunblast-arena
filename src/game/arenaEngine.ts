@@ -19,6 +19,16 @@ import {
   WEAPONS,
   type WeaponRuntimeState,
 } from './shared/combatRules';
+import {
+  computeEffectivePixelRatio,
+  detectRecommendedQuality,
+  evaluateAdaptiveStep,
+  QUALITY_CONFIGS,
+  resolveQualityTier,
+  type QualityConfig,
+  type QualityPreset,
+  type ResolvedQualityTier,
+} from './shared/qualitySettings';
 import type {
   CombatantSnapshot,
   GameMode,
@@ -69,7 +79,7 @@ export interface HudSnapshot {
   reloadRatio: number;
   pointerLocked: boolean;
   hitMarker: { active: boolean; headshot: boolean; ko: boolean };
-  damageFlash: number; // 0..1
+  damageFlash: number;
   tagBanner: string | null;
   killFeed: KillFeedItem[];
   standings: Array<{
@@ -90,6 +100,8 @@ export interface HudSnapshot {
     alive: boolean;
   }>;
   results: MatchResultsSnapshot | null;
+  qualityPreset: QualityPreset;
+  activeQualityTier: ResolvedQualityTier;
 }
 
 interface PooledParticle {
@@ -107,9 +119,18 @@ interface PooledParticle {
 }
 
 interface PooledTracer {
-  mesh: THREE.Mesh;
+  active: boolean;
   age: number;
   life: number;
+  x: number;
+  y: number;
+  z: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+  len: number;
+  color: THREE.Color;
 }
 
 interface RemoteVisual {
@@ -137,15 +158,16 @@ const _mat4 = new THREE.Matrix4();
 const _scaleVec = new THREE.Vector3();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 
-function detectSoftwareWebGL(): boolean {
+function probeGpuAndSoftwareGl(): { gpuRenderer: string; isSoftwareGl: boolean } {
   const probe = document.createElement('canvas');
   const gl = probe.getContext('webgl2');
-  if (!gl) return true;
+  if (!gl) return { gpuRenderer: 'Software', isSoftwareGl: true };
   const ext = gl.getExtension('WEBGL_debug_renderer_info');
   const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-  const gpu = String(gl.getParameter(param) || '');
+  const gpuRenderer = String(gl.getParameter(param) || '');
   gl.getExtension('WEBGL_lose_context')?.loseContext();
-  return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  const isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpuRenderer);
+  return { gpuRenderer, isSoftwareGl };
 }
 
 export class ArenaEngine {
@@ -154,6 +176,13 @@ export class ArenaEngine {
   private onPhaseChange: (phase: GamePhase) => void;
 
   private isSoftwareGl: boolean;
+  private qualityPreset: QualityPreset;
+  private recommendedTier: ResolvedQualityTier;
+  private activeQuality: QualityConfig;
+  private envMapTexture: THREE.Texture | null = null;
+  private avgFrameMs = 16.6;
+  private sustainedSlowSec = 0;
+
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -218,13 +247,16 @@ export class ArenaEngine {
   private remotes = new Map<string, RemoteVisual>();
   private titleDemoRigs: Array<{ rig: TrooperRig; angle: number; radius: number; speed: number }> = [];
 
-  // Zero-GC pooled particles & tracers
-  private particleCount = 220;
+  // Zero-GC pooled InstancedMesh particles & InstancedMesh tracers (only 2 draw calls total!)
+  private particleCapacity = 220;
   private particles: PooledParticle[] = [];
   private particleCursor = 0;
   private particleInst: THREE.InstancedMesh;
+
+  private tracerCapacity = 24;
   private tracers: PooledTracer[] = [];
   private tracerCursor = 0;
+  private tracerInst: THREE.InstancedMesh;
 
   // Input hub
   private keys = new Set<string>();
@@ -237,6 +269,7 @@ export class ArenaEngine {
   // Loop management
   private frameId = 0;
   private destroyed = false;
+  private pageHidden = false;
   private lastTimeMs = performance.now();
   private elapsedTitle = 0;
   private elapsedWorld = 0;
@@ -246,6 +279,7 @@ export class ArenaEngine {
 
   constructor(
     container: HTMLElement,
+    initialPreset: QualityPreset,
     onHudUpdate: (hud: HudSnapshot) => void,
     onPhaseChange: (phase: GamePhase) => void,
   ) {
@@ -253,18 +287,40 @@ export class ArenaEngine {
     this.onHudUpdate = onHudUpdate;
     this.onPhaseChange = onPhaseChange;
 
-    this.isSoftwareGl = detectSoftwareWebGL();
+    const { gpuRenderer, isSoftwareGl } = probeGpuAndSoftwareGl();
+    this.isSoftwareGl = isSoftwareGl;
+
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    this.recommendedTier = detectRecommendedQuality({
+      gpuRenderer,
+      hardwareConcurrency: nav.hardwareConcurrency || 4,
+      deviceMemoryGb: nav.deviceMemory,
+      isSoftwareGl,
+      isMobileViewport: window.innerWidth < 768,
+    });
+    this.qualityPreset = initialPreset;
+    const resolvedTier = resolveQualityTier(initialPreset, this.recommendedTier);
+    this.activeQuality = QUALITY_CONFIGS[resolvedTier];
+
+    // Disable expensive MSAA on low-end / software GPUs for huge fill-rate savings
+    const enableAA = !isSoftwareGl && resolvedTier === 'high';
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: enableAA,
       powerPreference: 'high-performance',
+      stencil: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.96;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    this.renderer.setPixelRatio(
+      computeEffectivePixelRatio(window.devicePixelRatio, this.activeQuality, isSoftwareGl),
+    );
+    this.renderer.shadowMap.enabled = !isSoftwareGl && this.activeQuality.shadows;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.setSize(
+      container.clientWidth || window.innerWidth,
+      container.clientHeight || window.innerHeight,
+    );
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -276,29 +332,34 @@ export class ArenaEngine {
       74,
       (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight),
       0.1,
-      620,
+      540,
     );
     this.scene.add(this.camera);
 
-    // Mandatory studio environment map on every device so metallic accents pop
+    // Studio environment reflection (always generated on software-GL so verified visuals match GPU; toggled by quality tier on real GPUs)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.envMapTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
+    this.scene.environment = this.isSoftwareGl || this.activeQuality.envMap ? this.envMapTexture : null;
 
-    this.textures = createArenaTextures(this.renderer.capabilities.getMaxAnisotropy());
-    this.world = buildArenaWorld(this.scene, this.textures, this.isSoftwareGl);
+    const maxAniso = Math.min(
+      this.activeQuality.maxAnisotropy,
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
+    this.textures = createArenaTextures(maxAniso);
+    this.world = buildArenaWorld(this.scene, this.textures, this.activeQuality, this.isSoftwareGl);
 
     // Attach 3D weapon viewmodels to camera
     this.viewmodels = createWeaponViewmodels();
     this.viewmodels.root.visible = false;
     this.camera.add(this.viewmodels.root);
 
-    // Pre-allocate pooled InstancedMesh particles (zero GC in loop)
+    // Pre-allocate pooled InstancedMesh particles (1 draw call for all bursts)
     const pGeo = new THREE.OctahedronGeometry(0.072, 0);
     const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.particleInst = new THREE.InstancedMesh(pGeo, pMat, this.particleCount);
+    this.particleInst = new THREE.InstancedMesh(pGeo, pMat, this.particleCapacity);
     this.particleInst.frustumCulled = false;
-    for (let i = 0; i < this.particleCount; i++) {
+    for (let i = 0; i < this.particleCapacity; i++) {
       this.particles.push({
         active: false,
         age: 0,
@@ -319,24 +380,39 @@ export class ArenaEngine {
     this.particleInst.instanceMatrix.needsUpdate = true;
     this.scene.add(this.particleInst);
 
-    // Pre-allocate pooled laser/foam-bolt tracer beams
-    const tracerGeo = new THREE.CylinderGeometry(0.032, 0.032, 1, 6);
-    for (let i = 0; i < 24; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 });
-      const mesh = new THREE.Mesh(tracerGeo, mat);
-      mesh.visible = false;
-      this.scene.add(mesh);
-      this.tracers.push({ mesh, age: 1, life: 0.14 });
+    // Pre-allocate pooled InstancedMesh tracers (1 draw call instead of 24!)
+    const tracerGeo = new THREE.CylinderGeometry(0.032, 0.032, 1, 5);
+    const tracerMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.tracerInst = new THREE.InstancedMesh(tracerGeo, tracerMat, this.tracerCapacity);
+    this.tracerInst.frustumCulled = false;
+    for (let i = 0; i < this.tracerCapacity; i++) {
+      this.tracers.push({
+        active: false,
+        age: 1,
+        life: 0.14,
+        x: 0,
+        y: -100,
+        z: 0,
+        qx: 0,
+        qy: 0,
+        qz: 0,
+        qw: 1,
+        len: 1,
+        color: new THREE.Color(0x38bdf8),
+      });
+      _mat4.makeScale(0, 0, 0);
+      this.tracerInst.setMatrixAt(i, _mat4);
+      this.tracerInst.setColorAt(i, this.tracers[i].color);
     }
+    this.tracerInst.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.tracerInst);
 
-    // Populate ambient live demo troopers for the Title Screen camera tour
     this.spawnTitleDemoTroopers();
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
 
-    // Initialize WebSocket multiplayer client
     this.net = new MultiplayerClient({
       onWelcome: (playerId, roomId, spawn, state) => {
         this.localId = playerId;
@@ -420,7 +496,7 @@ export class ArenaEngine {
         }
         const spot = this.world.pickupMeshes.get(info.pickupId);
         if (spot) {
-          this.spawnParticleBurst(spot.group.position.x, spot.group.position.y + 1, spot.group.position.z, 0xfacc15, 14);
+          this.spawnParticleBurst(spot.group.position.x, spot.group.position.y + 1, spot.group.position.z, 0xfacc15, 10);
         }
         this.emitHud(true);
       },
@@ -435,16 +511,47 @@ export class ArenaEngine {
       },
     });
 
-    // Resize observer for responsive viewport sizing
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
 
     this.bindEvents();
-    // Draw the sunlit live arena camera tour immediately so first paint is never dark
     this.updateTitleTour(0);
     this.renderer.render(this.scene, this.camera);
     this.emitHud(true);
     this.scheduleNextFrame();
+  }
+
+  public setQualityPreset(preset: QualityPreset): void {
+    this.qualityPreset = preset;
+    this.sustainedSlowSec = 0;
+    const tier = resolveQualityTier(preset, this.recommendedTier);
+    this.applyQualityTier(tier);
+  }
+
+  private applyQualityTier(tier: ResolvedQualityTier): void {
+    const config = QUALITY_CONFIGS[tier];
+    this.activeQuality = config;
+
+    const effDpr = computeEffectivePixelRatio(window.devicePixelRatio, config, this.isSoftwareGl);
+    this.renderer.setPixelRatio(effDpr);
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && config.shadows;
+    this.renderer.setSize(
+      this.container.clientWidth || window.innerWidth,
+      Math.max(1, this.container.clientHeight || window.innerHeight),
+    );
+
+    this.scene.environment = this.isSoftwareGl || config.envMap ? this.envMapTexture : null;
+    this.textures.setAnisotropy(
+      Math.min(config.maxAnisotropy, this.renderer.capabilities.getMaxAnisotropy()),
+    );
+    this.world.applyQuality(config, this.isSoftwareGl);
+
+    if (!config.dynamicMuzzleLight) {
+      this.viewmodels.muzzleLight.intensity = 0;
+    }
+
+    this.renderer.render(this.scene, this.camera);
+    this.emitHud(true);
   }
 
   private spawnTitleDemoTroopers(): void {
@@ -453,8 +560,9 @@ export class ArenaEngine {
       { color: '#06b6d4', name: 'Kite', archetype: 'flanker', angle: 2.3, radius: 17.5, speed: -0.38 },
       { color: '#60a5fa', name: 'Vex', archetype: 'ranger', angle: 4.5, radius: 14.2, speed: 0.26 },
     ];
+    const castShadows = !this.isSoftwareGl && this.activeQuality.shadows;
     for (const c of configs) {
-      const rig = createTrooperRig(c.color, c.name, c.archetype, this.textures.contactShadow, this.isSoftwareGl);
+      const rig = createTrooperRig(c.color, c.name, c.archetype, this.textures.contactShadow, castShadows);
       this.scene.add(rig.group);
       this.titleDemoRigs.push({ rig, angle: c.angle, radius: c.radius, speed: c.speed });
     }
@@ -480,7 +588,6 @@ export class ArenaEngine {
     this.tags = 0;
     this.streak = 0;
 
-    // Immediate open vista position while welcome packet arrives
     this.px = SPAWN_POINTS[0].x;
     this.py = SPAWN_POINTS[0].y;
     this.pz = SPAWN_POINTS[0].z;
@@ -578,6 +685,7 @@ export class ArenaEngine {
   private applyServerState(state: RoomStatePayload): void {
     this.latestState = state;
     const seenIds = new Set<string>();
+    const castShadows = !this.isSoftwareGl && this.activeQuality.shadows;
 
     for (const c of state.combatants) {
       if (c.id === this.localId) {
@@ -596,7 +704,7 @@ export class ArenaEngine {
       seenIds.add(c.id);
       let vis = this.remotes.get(c.id);
       if (!vis) {
-        const rig = createTrooperRig(c.color, c.name, c.archetype, this.textures.contactShadow, this.isSoftwareGl);
+        const rig = createTrooperRig(c.color, c.name, c.archetype, this.textures.contactShadow, castShadows);
         rig.group.position.set(c.x, c.y, c.z);
         rig.group.rotation.y = c.yaw;
         this.scene.add(rig.group);
@@ -616,10 +724,9 @@ export class ArenaEngine {
         this.remotes.set(c.id, vis);
       }
 
-      // Detect transition from alive -> KO for confetti burst + topple animation
       if (vis.alive && !c.alive) {
         vis.rig.koAnim = 0.01;
-        this.spawnParticleBurst(c.x, c.y + 1.1, c.z, new THREE.Color(c.color).getHex(), 20);
+        this.spawnParticleBurst(c.x, c.y + 1.1, c.z, new THREE.Color(c.color).getHex(), 14);
       } else if (!vis.alive && c.alive) {
         vis.rig.koAnim = 0;
         vis.rig.bodyGroup.rotation.x = 0;
@@ -638,7 +745,6 @@ export class ArenaEngine {
       const hpRatio = (c.hp + c.shield) / Math.max(1, c.maxHp + c.maxShield);
       updateTrooperNameplate(vis.rig, c.name, hpRatio, c.color);
 
-      // Ranger laser aim-sight telegraph beam
       if (c.alive && c.telegraphing) {
         if (!vis.telegraphLine) {
           const geo = new THREE.BufferGeometry().setFromPoints([
@@ -659,7 +765,6 @@ export class ArenaEngine {
       }
     }
 
-    // Remove departed combatants
     for (const [id, vis] of this.remotes.entries()) {
       if (!seenIds.has(id)) {
         this.scene.remove(vis.rig.group);
@@ -669,7 +774,6 @@ export class ArenaEngine {
       }
     }
 
-    // Sync pickup visibility
     for (const p of state.pickups) {
       const handle = this.world.pickupMeshes.get(p.id);
       if (handle) {
@@ -680,19 +784,20 @@ export class ArenaEngine {
 
   private handleRemoteShot(shot: ShotEvent): void {
     const colorHex = new THREE.Color(shot.color).getHex();
-    // Spawn tracer beam (offset origin slightly right if local player)
     const startX = shot.origin.x;
     const startY = shot.shooterId === this.localId ? shot.origin.y - 0.14 : shot.origin.y - 0.08;
     const startZ = shot.origin.z;
     this.spawnTracer(startX, startY, startZ, shot.end.x, shot.end.y, shot.end.z, colorHex, shot.weapon === 'rail' ? 0.24 : 0.11);
 
     if (shot.hitPoint && shot.hitTargetId !== this.localId) {
+      const budgetScale = this.activeQuality.tier === 'low' ? 0.5 : 1;
+      const count = Math.max(3, Math.round((shot.hitTargetId ? 10 : 5) * budgetScale));
       this.spawnParticleBurst(
         shot.hitPoint.x,
         shot.hitPoint.y,
         shot.hitPoint.z,
         shot.headshot ? 0xfacc15 : colorHex,
-        shot.hitTargetId ? 10 : 5,
+        count,
       );
     }
 
@@ -713,8 +818,9 @@ export class ArenaEngine {
     colorHex: number,
     life: number,
   ): void {
-    const slot = this.tracers[this.tracerCursor];
-    this.tracerCursor = (this.tracerCursor + 1) % this.tracers.length;
+    const idx = this.tracerCursor;
+    this.tracerCursor = (this.tracerCursor + 1) % this.tracerCapacity;
+    const slot = this.tracers[idx];
 
     _vA.set(x1, y1, z1);
     _vB.set(x2, y2, z2);
@@ -723,35 +829,45 @@ export class ArenaEngine {
     _vDir.subVectors(_vB, _vA).normalize();
     _quat.setFromUnitVectors(_up, _vDir);
 
-    slot.mesh.position.copy(_vMid);
-    slot.mesh.quaternion.copy(_quat);
-    slot.mesh.scale.set(1, len, 1);
-    const mat = slot.mesh.material as THREE.MeshBasicMaterial;
-    mat.color.setHex(colorHex);
-    mat.opacity = 0.92;
-    slot.mesh.visible = true;
+    slot.active = true;
     slot.age = 0;
     slot.life = life;
+    slot.x = _vMid.x;
+    slot.y = _vMid.y;
+    slot.z = _vMid.z;
+    slot.qx = _quat.x;
+    slot.qy = _quat.y;
+    slot.qz = _quat.z;
+    slot.qw = _quat.w;
+    slot.len = len;
+    slot.color.setHex(colorHex);
+
+    this.tracerInst.setColorAt(idx, slot.color);
+    if (this.tracerInst.instanceColor) {
+      this.tracerInst.instanceColor.needsUpdate = true;
+    }
   }
 
   private spawnParticleBurst(x: number, y: number, z: number, colorHex: number, count: number): void {
+    const maxCap = Math.min(this.particleCapacity, this.activeQuality.maxParticles);
     for (let i = 0; i < count; i++) {
-      const p = this.particles[this.particleCursor];
-      this.particleCursor = (this.particleCursor + 1) % this.particleCount;
+      const idx = this.particleCursor % maxCap;
+      this.particleCursor = (idx + 1) % maxCap;
+      const p = this.particles[idx];
       const theta = Math.random() * Math.PI * 2;
       const speed = 2.2 + Math.random() * 6.5;
       p.active = true;
       p.age = 0;
-      p.life = 0.32 + Math.random() * 0.35;
+      p.life = 0.28 + Math.random() * 0.3;
       p.x = x;
       p.y = y;
       p.z = z;
       p.vx = Math.cos(theta) * speed;
-      p.vy = 2.0 + Math.random() * 5.2;
+      p.vy = 2.0 + Math.random() * 5.0;
       p.vz = Math.sin(theta) * speed;
-      p.scale = 0.7 + Math.random() * 0.9;
+      p.scale = 0.65 + Math.random() * 0.85;
       p.color.setHex(colorHex);
-      this.particleInst.setColorAt(this.particleCursor === 0 ? this.particleCount - 1 : this.particleCursor - 1, p.color);
+      this.particleInst.setColorAt(idx, p.color);
     }
     if (this.particleInst.instanceColor) {
       this.particleInst.instanceColor.needsUpdate = true;
@@ -775,7 +891,6 @@ export class ArenaEngine {
     this.cameraTrauma = Math.min(1, this.cameraTrauma + (spec.id === 'pulse' ? 0.08 : 0.2));
     this.audio.playShot(spec.id, 1);
 
-    // Exact camera world forward vector
     this.camera.getWorldDirection(_vDir);
     this.net.sendFire(
       spec.id,
@@ -800,7 +915,6 @@ export class ArenaEngine {
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    // Allow typing inside nickname/room inputs on Title screen
     const tag = (e.target as HTMLElement | null)?.tagName;
     const isInput = tag === 'INPUT' || tag === 'TEXTAREA';
 
@@ -855,7 +969,6 @@ export class ArenaEngine {
 
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
-    // Variable jump height cut when releasing jump early while ascending
     if (e.code === 'Space' && this.vy > 2.5) {
       this.vy *= 0.52;
     }
@@ -866,7 +979,6 @@ export class ArenaEngine {
     if (e.target !== this.renderer.domElement) return;
     if (e.button !== 0) return;
 
-    // Request pointer lock on click for true desktop FPS feel (gracefully ignored if headless/denied)
     if (!this.pointerLocked && this.renderer.domElement.requestPointerLock) {
       try {
         const maybePromise = this.renderer.domElement.requestPointerLock() as unknown as Promise<void> | undefined;
@@ -919,10 +1031,19 @@ export class ArenaEngine {
   };
 
   private onWindowBlur = (): void => {
-    // Clear held inputs so keys never stick (never auto-pause on blur!)
     this.keys.clear();
     this.fireHeld = false;
     this.draggingLook = false;
+  };
+
+  private onVisibilityChange = (): void => {
+    this.pageHidden = document.hidden;
+    if (this.pageHidden) {
+      this.keys.clear();
+      this.fireHeld = false;
+    } else {
+      this.lastTimeMs = performance.now();
+    }
   };
 
   private onContextLost = (e: Event): void => {
@@ -936,6 +1057,7 @@ export class ArenaEngine {
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('blur', this.onWindowBlur);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.renderer.domElement.addEventListener('mousedown', this.onMouseDown);
     this.renderer.domElement.addEventListener('wheel', this.onWheel, { passive: true });
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
@@ -970,9 +1092,32 @@ export class ArenaEngine {
   private tick(): void {
     if (this.destroyed) return;
     const now = performance.now();
-    const rawDt = (now - this.lastTimeMs) / 1000;
+    const rawMs = now - this.lastTimeMs;
     this.lastTimeMs = now;
-    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    // Skip GPU rendering completely when browser tab is backgrounded
+    if (this.pageHidden) {
+      this.frameId = window.setTimeout(() => this.tick(), 250);
+      return;
+    }
+
+    const dt = Math.min(Math.max(rawMs / 1000, 0.001), 0.05);
+
+    // Auto-adaptive FPS governor on real GPUs: steps down quality tier if laptop drops below ~35 FPS
+    if (!this.isSoftwareGl && this.qualityPreset === 'auto' && this.phase === 'playing') {
+      const clampedMs = Math.min(120, Math.max(4, rawMs));
+      this.avgFrameMs = this.avgFrameMs * 0.92 + clampedMs * 0.08;
+      if (this.avgFrameMs > 28) {
+        this.sustainedSlowSec += dt;
+        const nextTier = evaluateAdaptiveStep(this.activeQuality.tier, this.avgFrameMs, this.sustainedSlowSec);
+        if (nextTier !== this.activeQuality.tier) {
+          this.sustainedSlowSec = 0;
+          this.applyQualityTier(nextTier);
+        }
+      } else {
+        this.sustainedSlowSec = Math.max(0, this.sustainedSlowSec - dt * 0.5);
+      }
+    }
 
     this.elapsedWorld += dt;
     this.animateArenaProps(dt);
@@ -980,7 +1125,6 @@ export class ArenaEngine {
     if (this.phase === 'title') {
       this.updateTitleTour(dt);
     } else if (this.phase === 'playing') {
-      // Hitstop freezes simulation briefly while visuals/camera shake still tick
       if (this.hitstopTimer > 0) {
         this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
       } else {
@@ -995,7 +1139,7 @@ export class ArenaEngine {
     this.updateParticlesAndTracers(dt);
     this.renderer.render(this.scene, this.camera);
 
-    if (now - this.lastHudEmitAt > 110) {
+    if (now - this.lastHudEmitAt >= this.activeQuality.hudIntervalMs) {
       this.emitHud(false);
     }
 
@@ -1003,7 +1147,6 @@ export class ArenaEngine {
   }
 
   private animateArenaProps(dt: number): void {
-    // Rotate Solar Spire gyroscopic rings
     if (this.world.spireRings[0]) this.world.spireRings[0].rotation.y += dt * 0.55;
     if (this.world.spireRings[1]) {
       this.world.spireRings[1].rotation.z -= dt * 0.8;
@@ -1011,7 +1154,6 @@ export class ArenaEngine {
     }
     if (this.world.spireRings[2]) this.world.spireRings[2].rotation.y -= dt * 0.65;
 
-    // Pulse Launch Pad floating rings
     for (let i = 0; i < this.world.launchPadRings.length; i++) {
       const ring = this.world.launchPadRings[i];
       const phase = (this.elapsedWorld * 1.4 + i * 0.25) % 1;
@@ -1020,7 +1162,6 @@ export class ArenaEngine {
       ring.scale.set(s, s, 1);
     }
 
-    // Bob and spin pickup orbs
     let idx = 0;
     for (const item of this.world.pickupMeshes.values()) {
       item.orb.rotation.y += dt * 1.8;
@@ -1031,7 +1172,6 @@ export class ArenaEngine {
 
   private updateTitleTour(dt: number): void {
     this.elapsedTitle += dt;
-    // Smooth elevated spline orbit framing the Central Solar Spire in the right/center two-thirds
     const angle = 0.55 + this.elapsedTitle * 0.14;
     const radius = 31;
     const camX = Math.cos(angle) * radius;
@@ -1039,12 +1179,10 @@ export class ArenaEngine {
     const camY = 12.5 + Math.sin(this.elapsedTitle * 0.35) * 1.8;
 
     this.camera.position.set(camX, camY, camZ);
-    // Offset lookAt slightly left of spire so spire sits majestically on the right-center while left 35% stays calm negative space!
     const lookX = -Math.sin(angle) * 6.5;
     const lookZ = Math.cos(angle) * 6.5;
     this.camera.lookAt(lookX, 6.2, lookZ);
 
-    // Animate ambient demo troopers jogging around the plaza
     for (const d of this.titleDemoRigs) {
       d.angle += d.speed * dt;
       const nx = Math.cos(d.angle) * d.radius;
@@ -1061,7 +1199,6 @@ export class ArenaEngine {
   }
 
   private updateLocalPlayer(dt: number): void {
-    // Weapon timers & automatic firing
     const weaponRes = stepWeaponState(this.weapons, dt);
     if (weaponRes.reloadCompleted) {
       this.audio.playReload(true);
@@ -1072,7 +1209,6 @@ export class ArenaEngine {
       this.fireLocalWeapon();
     }
 
-    // Decay HUD feedback timers
     this.damageFlash = Math.max(0, this.damageFlash - dt * 2.4);
     this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
     this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
@@ -1088,12 +1224,10 @@ export class ArenaEngine {
 
     if (!this.alive) return;
 
-    // Keyboard turn fallback (Q / E or Left / Right when not strafing with WASD)
     const turnSpeed = 2.1;
     if (this.keys.has('KeyQ')) this.yaw += turnSpeed * dt;
     if (this.keys.has('KeyE')) this.yaw -= turnSpeed * dt;
 
-    // Movement intent vector
     let forward = 0;
     let strafe = 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) forward += 1;
@@ -1122,7 +1256,6 @@ export class ArenaEngine {
     this.vx = THREE.MathUtils.damp(this.vx, wishVx, accel, dt);
     this.vz = THREE.MathUtils.damp(this.vz, wishVz, accel, dt);
 
-    // Coyote time & jump input buffering
     if (this.grounded) {
       this.coyoteTimer = 0.11;
     } else {
@@ -1161,7 +1294,6 @@ export class ArenaEngine {
       this.grounded = false;
     }
 
-    // Launch pad boost!
     const pad = checkLaunchPad(this.px, this.py, this.pz);
     if (pad && this.vy <= 1.5) {
       this.vy = pad.boostY;
@@ -1170,12 +1302,11 @@ export class ArenaEngine {
       this.grounded = false;
       this.fovTarget = 84;
       this.audio.playJump(true);
-      this.spawnParticleBurst(pad.x, pad.y + 0.4, pad.z, 0x38bdf8, 14);
+      this.spawnParticleBurst(pad.x, pad.y + 0.4, pad.z, 0x38bdf8, 10);
     } else {
       this.fovTarget = sprinting ? 79 : 74;
     }
 
-    // Distance-synced gait bob & footsteps (never skates when idle)
     const movedDist = Math.hypot(this.px - prevX, this.pz - prevZ);
     if (this.grounded && movedDist > 0.002) {
       this.walkDist += movedDist;
@@ -1186,7 +1317,6 @@ export class ArenaEngine {
       }
     }
 
-    // Network position sync at 20Hz
     const now = performance.now();
     if (now - this.lastMoveSendAt >= 50) {
       this.lastMoveSendAt = now;
@@ -1205,16 +1335,15 @@ export class ArenaEngine {
   }
 
   private updateCameraAndViewmodel(dt: number): void {
-    // Subtle FOV damping for sprint / jump pads
     const nextFov = THREE.MathUtils.damp(this.camera.fov, this.fovTarget, 7, dt);
-    if (Math.abs(nextFov - this.camera.fov) > 0.02) {
+    if (Math.abs(nextFov - this.camera.fov) > 0.05) {
       this.camera.fov = nextFov;
       this.camera.updateProjectionMatrix();
     }
 
     const shakeAmp = this.cameraTrauma * this.cameraTrauma * 0.04;
-    const shakeYaw = (Math.random() - 0.5) * shakeAmp;
-    const shakePitch = (Math.random() - 0.5) * shakeAmp;
+    const shakeYaw = shakeAmp > 0.0005 ? (Math.random() - 0.5) * shakeAmp : 0;
+    const shakePitch = shakeAmp > 0.0005 ? (Math.random() - 0.5) * shakeAmp : 0;
     const bobY = this.grounded ? Math.sin(this.walkDist * 2.6) * 0.055 : 0;
 
     if (this.alive) {
@@ -1222,16 +1351,16 @@ export class ArenaEngine {
       _euler.set(this.pitch + shakePitch + this.recoilAmount * 0.35, this.yaw + shakeYaw, 0, 'YXZ');
       this.camera.quaternion.setFromEuler(_euler);
     } else {
-      // Gentle elevated respawn overview camera when tagged out
       this.camera.position.set(this.px, this.py + 5.2, this.pz + 4.5);
       this.camera.lookAt(this.px, this.py + 1.0, this.pz);
     }
 
-    // Viewmodel sway, recoil kickback, and reload tilt
     this.viewmodels.root.visible = this.alive && this.phase === 'playing';
     const swayX = Math.cos(this.walkDist * 1.3) * 0.018;
     const swayY = Math.abs(Math.sin(this.walkDist * 1.3)) * -0.016;
-    const reloadDip = this.weapons.reloading ? Math.sin((this.weapons.reloadProgress / Math.max(0.1, this.weapons.reloadDuration)) * Math.PI) * 0.16 : 0;
+    const reloadDip = this.weapons.reloading
+      ? Math.sin((this.weapons.reloadProgress / Math.max(0.1, this.weapons.reloadDuration)) * Math.PI) * 0.16
+      : 0;
 
     this.viewmodels.root.position.set(
       0.28 + swayX,
@@ -1248,7 +1377,7 @@ export class ArenaEngine {
     this.viewmodels.muzzleFlash.visible = flashActive;
     if (flashActive) {
       this.viewmodels.muzzleFlash.rotation.z += dt * 32;
-      this.viewmodels.muzzleLight.intensity = 2.6;
+      this.viewmodels.muzzleLight.intensity = this.activeQuality.dynamicMuzzleLight ? 2.4 : 0;
     } else {
       this.viewmodels.muzzleLight.intensity = 0;
     }
@@ -1265,7 +1394,6 @@ export class ArenaEngine {
       vis.curY += (vis.targetY - vis.curY) * smooth;
       vis.curZ += dz * smooth;
 
-      // Shortest-angle yaw interpolation
       let yawDiff = vis.targetYaw - vis.curYaw;
       while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
       while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
@@ -1275,7 +1403,6 @@ export class ArenaEngine {
       vis.rig.group.rotation.y = vis.curYaw;
 
       if (!vis.alive) {
-        // 0.35s KO topple & dissolve shrink
         vis.rig.koAnim = Math.min(1, vis.rig.koAnim + dt * 2.8);
         vis.rig.bodyGroup.rotation.x = -vis.rig.koAnim * (Math.PI / 2);
         const s = Math.max(0.01, 1 - vis.rig.koAnim * 0.9);
@@ -1283,7 +1410,6 @@ export class ArenaEngine {
         vis.rig.group.visible = vis.rig.koAnim < 0.98;
       } else {
         vis.rig.group.visible = true;
-        // Distance-synced leg walk stride
         if (stepDist > 0.004) {
           vis.rig.walkPhase += stepDist * 2.8;
           const swing = Math.sin(vis.rig.walkPhase) * 0.62;
@@ -1296,7 +1422,6 @@ export class ArenaEngine {
         }
       }
 
-      // White emissive hit-flash feedback
       if (vis.rig.flashTimer > 0) {
         vis.rig.flashTimer = Math.max(0, vis.rig.flashTimer - dt);
         vis.rig.armorMat.emissive.setHex(vis.rig.flashTimer > 0 ? 0xffffff : 0x000000);
@@ -1307,7 +1432,7 @@ export class ArenaEngine {
 
   private updateParticlesAndTracers(dt: number): void {
     let anyParticleActive = false;
-    for (let i = 0; i < this.particleCount; i++) {
+    for (let i = 0; i < this.particleCapacity; i++) {
       const p = this.particles[i];
       if (!p.active) continue;
       p.age += dt;
@@ -1338,20 +1463,34 @@ export class ArenaEngine {
       this.particleInst.instanceMatrix.needsUpdate = true;
     }
 
-    for (const t of this.tracers) {
-      if (!t.mesh.visible) continue;
+    let anyTracerActive = false;
+    for (let i = 0; i < this.tracerCapacity; i++) {
+      const t = this.tracers[i];
+      if (!t.active) continue;
       t.age += dt;
       if (t.age >= t.life) {
-        t.mesh.visible = false;
-      } else {
-        (t.mesh.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - t.age / t.life);
+        t.active = false;
+        _mat4.makeScale(0, 0, 0);
+        this.tracerInst.setMatrixAt(i, _mat4);
+        anyTracerActive = true;
+        continue;
       }
+      anyTracerActive = true;
+      const thickness = Math.max(0.15, 1 - t.age / t.life);
+      _vA.set(t.x, t.y, t.z);
+      _quat.set(t.qx, t.qy, t.qz, t.qw);
+      _scaleVec.set(thickness, t.len, thickness);
+      _mat4.compose(_vA, _quat, _scaleVec);
+      this.tracerInst.setMatrixAt(i, _mat4);
+    }
+    if (anyTracerActive) {
+      this.tracerInst.instanceMatrix.needsUpdate = true;
     }
   }
 
   private emitHud(force: boolean): void {
     const now = performance.now();
-    if (!force && now - this.lastHudEmitAt < 100) return;
+    if (!force && now - this.lastHudEmitAt < this.activeQuality.hudIntervalMs) return;
     this.lastHudEmitAt = now;
 
     const spec = WEAPONS[this.weapons.active];
@@ -1416,6 +1555,8 @@ export class ArenaEngine {
       standings,
       minimapActors,
       results: this.results,
+      qualityPreset: this.qualityPreset,
+      activeQualityTier: this.activeQuality.tier,
     });
   }
 
@@ -1431,6 +1572,7 @@ export class ArenaEngine {
     window.removeEventListener('mousemove', this.onMouseMove);
     window.removeEventListener('blur', this.onWindowBlur);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.renderer.domElement.removeEventListener('mousedown', this.onMouseDown);
     this.renderer.domElement.removeEventListener('wheel', this.onWheel);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
@@ -1439,8 +1581,14 @@ export class ArenaEngine {
     for (const d of this.titleDemoRigs) {
       d.rig.dispose();
     }
+    this.particleInst.geometry.dispose();
+    (this.particleInst.material as THREE.Material).dispose();
+    this.tracerInst.geometry.dispose();
+    (this.tracerInst.material as THREE.Material).dispose();
     this.viewmodels.dispose();
+    this.world.dispose();
     this.textures.dispose();
+    this.envMapTexture?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

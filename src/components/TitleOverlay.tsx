@@ -1,23 +1,37 @@
 import React from 'react';
 import type { GameMode } from '../game/shared/types';
+import type { QualityPreset, ResolvedQualityTier } from '../game/shared/qualitySettings';
 
 interface TitleOverlayProps {
   playerName: string;
   roomId: string;
   mode: GameMode;
+  qualityPreset: QualityPreset;
+  activeQualityTier: ResolvedQualityTier;
   onPlayerNameChange: (v: string) => void;
   onRoomIdChange: (v: string) => void;
   onModeChange: (m: GameMode) => void;
+  onQualityChange: (q: QualityPreset) => void;
   onStart: () => void;
 }
+
+const QUALITY_OPTIONS: Array<{ id: QualityPreset; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'low', label: 'Low' },
+  { id: 'medium', label: 'Med' },
+  { id: 'high', label: 'High' },
+];
 
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   playerName,
   roomId,
   mode,
+  qualityPreset,
+  activeQualityTier,
   onPlayerNameChange,
   onRoomIdChange,
   onModeChange,
+  onQualityChange,
   onStart,
 }) => {
   return (
@@ -32,7 +46,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       <div className="flex-1 flex items-center px-6 sm:px-12 lg:px-16">
         <div className="w-full max-w-[420px] pointer-events-auto">
           {/* Bespoke Inline SVG Sport-Arena Crest & Title Lockup */}
-          <div className="flex items-center gap-4 mb-5">
+          <div className="flex items-center gap-4 mb-4">
             <svg
               viewBox="0 0 64 64"
               className="w-14 h-14 shrink-0"
@@ -65,12 +79,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             </div>
           </div>
 
-          <p className="text-sm sm:text-[15px] text-slate-200/90 leading-relaxed mb-6 max-w-[36ch]">
+          <p className="text-sm sm:text-[15px] text-slate-200/90 leading-relaxed mb-5 max-w-[36ch]">
             All-ages 3D multiplayer blaster arena. Launch across sunlit canyon decks, swap three sport blasters, and tag opponents to claim the crown.
           </p>
 
           {/* Compact Match Setup Controls */}
-          <div className="space-y-3.5 mb-6">
+          <div className="space-y-3 mb-5">
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label
@@ -118,7 +132,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() => onModeChange('ffa')}
-                  className={`h-9 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`h-9 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                     mode === 'ffa'
                       ? 'bg-[#f59e0b] text-[#0c1420]'
                       : 'text-slate-300 hover:text-white'
@@ -129,7 +143,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() => onModeChange('teams')}
-                  className={`h-9 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`h-9 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                     mode === 'teams'
                       ? 'bg-[#06b6d4] text-[#08131d]'
                       : 'text-slate-300 hover:text-white'
@@ -139,6 +153,38 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Compact Graphics Preset Selector */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-xs font-medium text-slate-300">Graphics Quality</span>
+                <span className="text-[11px] text-slate-400">
+                  {qualityPreset === 'auto'
+                    ? `Auto (${activeQualityTier === 'low' ? 'Low' : activeQualityTier === 'medium' ? 'Med' : 'High'})`
+                    : activeQualityTier === 'low'
+                      ? 'Max FPS'
+                      : activeQualityTier === 'medium'
+                        ? 'Balanced'
+                        : 'Full Detail'}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#0d1522]/90 border border-white/15">
+                {QUALITY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onQualityChange(opt.id)}
+                    className={`h-8 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      qualityPreset === opt.id
+                        ? 'bg-white text-[#0c1420]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
           {/* Primary Start CTA */}
@@ -146,7 +192,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             type="button"
             data-start="true"
             onClick={onStart}
-            className="w-full h-13 px-6 rounded-lg bg-[#f59e0b] hover:bg-[#fbbf24] active:translate-y-[1px] text-[#0c1420] font-display text-lg font-bold tracking-wide transition-colors cursor-pointer shadow-lg"
+            className="w-full h-12 px-6 rounded-lg bg-[#f59e0b] hover:bg-[#fbbf24] active:translate-y-[1px] text-[#0c1420] font-display text-lg font-bold tracking-wide transition-colors cursor-pointer shadow-lg"
           >
             ENTER ARENA
           </button>

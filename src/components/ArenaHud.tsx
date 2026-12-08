@@ -13,6 +13,40 @@ interface ArenaHudProps {
   onReload: () => void;
 }
 
+const StaticArenaMapLayer = React.memo(function StaticArenaMapLayer() {
+  return (
+    <>
+      <rect
+        x={-ARENA_HALF_SIZE}
+        y={-ARENA_HALF_SIZE}
+        width={ARENA_HALF_SIZE * 2}
+        height={ARENA_HALF_SIZE * 2}
+        fill="#142032"
+        stroke="rgba(255,255,255,0.18)"
+        strokeWidth="1.2"
+      />
+      {ARENA_BOXES.map((b) => (
+        <rect
+          key={b.id}
+          x={b.minX}
+          y={b.minZ}
+          width={b.maxX - b.minX}
+          height={b.maxZ - b.minZ}
+          fill={
+            b.theme === 'sun'
+              ? 'rgba(245, 158, 11, 0.35)'
+              : b.theme === 'reef'
+                ? 'rgba(6, 182, 212, 0.35)'
+                : 'rgba(148, 163, 184, 0.32)'
+          }
+          stroke="rgba(255,255,255,0.22)"
+          strokeWidth="0.6"
+        />
+      ))}
+    </>
+  );
+});
+
 function formatClock(totalSeconds: number): string {
   const s = Math.max(0, Math.floor(totalSeconds));
   const m = Math.floor(s / 60);
@@ -288,35 +322,7 @@ export const ArenaHud: React.FC<ArenaHudProps> = ({
             className="w-28 h-28 rounded bg-[#142032]"
             aria-label="Arena minimap"
           >
-            {/* Court perimeter */}
-            <rect
-              x={-ARENA_HALF_SIZE}
-              y={-ARENA_HALF_SIZE}
-              width={ARENA_HALF_SIZE * 2}
-              height={ARENA_HALF_SIZE * 2}
-              fill="#142032"
-              stroke="rgba(255,255,255,0.18)"
-              strokeWidth="1.2"
-            />
-            {/* Real Arena Structures */}
-            {ARENA_BOXES.map((b) => (
-              <rect
-                key={b.id}
-                x={b.minX}
-                y={b.minZ}
-                width={b.maxX - b.minX}
-                height={b.maxZ - b.minZ}
-                fill={
-                  b.theme === 'sun'
-                    ? 'rgba(245, 158, 11, 0.35)'
-                    : b.theme === 'reef'
-                      ? 'rgba(6, 182, 212, 0.35)'
-                      : 'rgba(148, 163, 184, 0.32)'
-                }
-                stroke="rgba(255,255,255,0.22)"
-                strokeWidth="0.6"
-              />
-            ))}
+            <StaticArenaMapLayer />
             {/* Live Combatants */}
             {hud.minimapActors
               .filter((a) => a.alive)

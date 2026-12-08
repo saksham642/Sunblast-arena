@@ -1,19 +1,33 @@
 import React from 'react';
 import type { GamePhase, MatchResultsSnapshot } from '../game/shared/types';
+import type { QualityPreset, ResolvedQualityTier } from '../game/shared/qualitySettings';
 
 interface StatusModalProps {
   phase: GamePhase;
   results: MatchResultsSnapshot | null;
   roomId: string;
+  qualityPreset: QualityPreset;
+  activeQualityTier: ResolvedQualityTier;
+  onQualityChange: (q: QualityPreset) => void;
   onResume: () => void;
   onRematch: () => void;
   onReturnTitle: () => void;
 }
 
+const QUALITY_OPTIONS: Array<{ id: QualityPreset; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'low', label: 'Low' },
+  { id: 'medium', label: 'Med' },
+  { id: 'high', label: 'High' },
+];
+
 export const StatusModal: React.FC<StatusModalProps> = ({
   phase,
   results,
   roomId,
+  qualityPreset,
+  activeQualityTier,
+  onQualityChange,
   onResume,
   onRematch,
   onReturnTitle,
@@ -31,9 +45,34 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           <h2 className="font-display text-3xl font-bold text-white tracking-tight mb-1">
             PAUSED
           </h2>
-          <p className="text-xs text-slate-300 mb-6">
+          <p className="text-xs text-slate-300 mb-5">
             Arena Room <span className="font-mono-num font-bold text-[#38bdf8]">{roomId}</span>
           </p>
+
+          <div className="text-left mb-5">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-xs font-medium text-slate-300">Graphics Quality</span>
+              <span className="text-[11px] text-slate-400">
+                Active: {activeQualityTier === 'low' ? 'Low' : activeQualityTier === 'medium' ? 'Med' : 'High'}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#0d1522] border border-white/15">
+              {QUALITY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onQualityChange(opt.id)}
+                  className={`h-8 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    qualityPreset === opt.id
+                      ? 'bg-white text-[#0c1420]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
           <div className="space-y-2.5">
             <button
