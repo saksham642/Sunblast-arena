@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Chakra Petch', sans-serif;
+    --font-body: 'Plus Jakarta Sans', sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-body);
+    background-color: #0e1520;
+    color: #f8fafc;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-text-shadow {
+  text-shadow: 0 2px 6px rgba(8, 13, 22, 0.85);
+}
+
+.hud-stroke {
+  paint-order: stroke fill;
+  -webkit-text-stroke: 2px rgba(9, 14, 24, 0.72);
+}
+
+/* World-matched angled sport arena plaques without backdrop-filter */
+.arena-plaque {
+  background: rgba(13, 21, 33, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 24px rgba(5, 10, 18, 0.42);
+}
+
+.arena-plaque-warm {
+  background: rgba(19, 24, 34, 0.9);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  box-shadow: 0 8px 24px rgba(5, 10, 18, 0.45);
+}

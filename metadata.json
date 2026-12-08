@@ -1,0 +1,6 @@
+{
+  "name": "Sunblast Arena",
+  "description": "An all-ages 3D multiplayer FPS battle arena in the browser built with Three.js and real-time WebSockets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
