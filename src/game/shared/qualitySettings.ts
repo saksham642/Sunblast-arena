@@ -5,7 +5,8 @@ export interface QualityConfig {
   tier: ResolvedQualityTier;
   label: string;
   maxPixelRatio: number;
-  renderScale: number; // multiplier on canvas resolution (e.g. 0.85 on low for massive GPU relief)
+  renderScale: number; // base canvas resolution multiplier
+  minDynamicScale: number; // floor for automatic dynamic resolution scaling
   shadows: boolean;
   shadowMapSize: number;
   bumpMaps: boolean;
@@ -21,43 +22,46 @@ export const QUALITY_CONFIGS: Record<ResolvedQualityTier, QualityConfig> = {
     tier: 'low',
     label: 'Low (Max FPS)',
     maxPixelRatio: 1.0,
-    renderScale: 0.85,
+    renderScale: 0.72,
+    minDynamicScale: 0.55,
     shadows: false,
     shadowMapSize: 512,
     bumpMaps: false,
-    envMap: false,
+    envMap: true, // only sampled by metallic hero weapon & brass spire; matte world uses Lambert
     dynamicMuzzleLight: false,
-    maxParticles: 64,
+    maxParticles: 48,
     maxAnisotropy: 1,
-    hudIntervalMs: 140,
+    hudIntervalMs: 160,
   },
   medium: {
     tier: 'medium',
     label: 'Medium (Balanced)',
-    maxPixelRatio: 1.25,
-    renderScale: 1.0,
+    maxPixelRatio: 1.0,
+    renderScale: 0.9,
+    minDynamicScale: 0.65,
     shadows: false,
     shadowMapSize: 512,
     bumpMaps: false,
     envMap: true,
     dynamicMuzzleLight: false,
-    maxParticles: 120,
-    maxAnisotropy: 4,
-    hudIntervalMs: 110,
+    maxParticles: 96,
+    maxAnisotropy: 2,
+    hudIntervalMs: 125,
   },
   high: {
     tier: 'high',
     label: 'High (Full Detail)',
-    maxPixelRatio: 1.75,
+    maxPixelRatio: 1.5,
     renderScale: 1.0,
+    minDynamicScale: 0.8,
     shadows: true,
     shadowMapSize: 1024,
     bumpMaps: true,
     envMap: true,
     dynamicMuzzleLight: true,
-    maxParticles: 220,
-    maxAnisotropy: 8,
-    hudIntervalMs: 90,
+    maxParticles: 180,
+    maxAnisotropy: 4,
+    hudIntervalMs: 100,
   },
 };
 
@@ -71,14 +75,14 @@ export interface HardwareProbe {
 
 /**
  * Recommends a default rendering tier that keeps laptops, Chromebooks,
- * integrated Intel/AMD GPUs, and mobile browsers smooth at 60 FPS out of the box.
+ * integrated Intel/AMD GPUs, and mobile browsers silky-smooth out of the box.
  */
 export function detectRecommendedQuality(probe: HardwareProbe): ResolvedQualityTier {
   if (probe.isSoftwareGl) return 'low';
 
   const gpu = probe.gpuRenderer || '';
   const isIntegratedOrMobileGpu =
-    /Intel|UHD|Iris|HD Graphics|GMA|Mali|Adreno|PowerVR|Apple A|Radeon Vega|Radeon\(TM\) Graphics|Microsoft Basic/i.test(
+    /Intel|UHD|Iris|HD Graphics|GMA|Mali|Adreno|PowerVR|Apple A|Radeon Vega|Radeon\(TM\) Graphics|Microsoft Basic|Direct3D11 vs_5|ANGLE \(Google/i.test(
       gpu,
     );
   const isDedicatedDesktopGpu = /RTX|GTX|GeForce|Radeon RX|Quadro|Arc A|Apple M[2-9]/i.test(gpu);
@@ -99,6 +103,11 @@ export function detectRecommendedQuality(probe: HardwareProbe): ResolvedQualityT
     return 'high';
   }
 
+  // Unrecognized / masked laptop GPUs default to low so they start buttery smooth
+  if (!isDedicatedDesktopGpu) {
+    return 'low';
+  }
+
   return 'medium';
 }
 
@@ -111,15 +120,15 @@ export function resolveQualityTier(
 }
 
 /**
- * Adaptive FPS governor: if sustained average frame time exceeds 28ms (< ~35 FPS)
- * for >= 2.2 seconds on a real GPU while in auto mode, step down one rendering tier.
+ * Adaptive FPS governor: if sustained average frame time exceeds 24ms (< ~42 FPS)
+ * for >= 1.6 seconds on a real GPU while in auto mode, step down one rendering tier.
  */
 export function evaluateAdaptiveStep(
   currentTier: ResolvedQualityTier,
   avgFrameMs: number,
   sustainedSlowSec: number,
 ): ResolvedQualityTier {
-  if (sustainedSlowSec < 2.2 || avgFrameMs <= 28) {
+  if (sustainedSlowSec < 1.6 || avgFrameMs <= 24) {
     return currentTier;
   }
   if (currentTier === 'high') return 'medium';
@@ -127,12 +136,33 @@ export function evaluateAdaptiveStep(
   return 'low';
 }
 
+/**
+ * Continuous Dynamic Resolution Scaling (DRS): adjusts canvas scale smoothly
+ * to hold ~55-60 FPS on slow laptops even when already on the Low tier.
+ */
+export function evaluateDynamicResolution(
+  currentScale: number,
+  avgFrameMs: number,
+  minScale: number,
+  maxScale: number,
+): number {
+  if (avgFrameMs > 22) {
+    return Number(Math.max(minScale, currentScale - 0.06).toFixed(2));
+  }
+  if (avgFrameMs < 14 && currentScale < maxScale) {
+    return Number(Math.min(maxScale, currentScale + 0.03).toFixed(2));
+  }
+  return currentScale;
+}
+
 export function computeEffectivePixelRatio(
   devicePixelRatio: number,
   config: QualityConfig,
   isSoftwareGl: boolean,
+  dynamicScaleOverride?: number,
 ): number {
   if (isSoftwareGl) return 1;
   const clamped = Math.min(Math.max(1, devicePixelRatio || 1), config.maxPixelRatio);
-  return Number((clamped * config.renderScale).toFixed(2));
+  const scale = dynamicScaleOverride ?? config.renderScale;
+  return Number(Math.max(0.5, clamped * scale).toFixed(2));
 }

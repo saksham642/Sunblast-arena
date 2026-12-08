@@ -29,55 +29,63 @@ export class ArenaAudio {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const pitchJitter = 0.92 + Math.random() * 0.16; // ±8%
-    const vol = Math.max(0.04, Math.min(0.32, 0.24 * distanceScale));
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
+    const pitchJitter = 0.94 + Math.random() * 0.12;
+    const vol = Math.max(0.05, Math.min(0.42, 0.34 * distanceScale));
 
     if (weapon === 'pulse') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(640 * pitchJitter, now);
-      osc.frequency.exponentialRampToValueAtTime(175 * pitchJitter, now + 0.09);
-      gain.gain.setValueAtTime(vol, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-      osc.start(now);
-      osc.stop(now + 0.11);
+      // Realistic tactical rifle crack: sharp supersonic transient + gunpowder body + sub punch
+      this.playNoiseBurst(ctx, 0.045, vol * 1.15, 2900 * pitchJitter, 'highpass');
+      this.playNoiseBurst(ctx, 0.11, vol * 0.95, 950 * pitchJitter, 'bandpass');
+      this.playPunchTransient(ctx, 185 * pitchJitter, 46, 0.085, vol * 0.9);
     } else if (weapon === 'scatter') {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(240 * pitchJitter, now);
-      osc.frequency.exponentialRampToValueAtTime(68 * pitchJitter, now + 0.18);
-      gain.gain.setValueAtTime(vol * 1.15, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
-      osc.start(now);
-      osc.stop(now + 0.2);
-
-      // Punchy pop layer
-      this.playNoiseBurst(ctx, 0.12, vol * 0.7, 900);
+      // Heavy 12-gauge shotgun boom: wide explosive blast + deep chest thump + tail
+      this.playNoiseBurst(ctx, 0.075, vol * 1.3, 1800 * pitchJitter, 'highpass');
+      this.playNoiseBurst(ctx, 0.24, vol * 1.25, 480 * pitchJitter, 'lowpass');
+      this.playPunchTransient(ctx, 135 * pitchJitter, 34, 0.18, vol * 1.25);
     } else {
-      // Solar Rail crisp resonant snap
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(1180 * pitchJitter, now);
-      osc.frequency.exponentialRampToValueAtTime(220 * pitchJitter, now + 0.26);
-      gain.gain.setValueAtTime(vol * 1.1, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-      osc.start(now);
-      osc.stop(now + 0.29);
-
-      const sub = ctx.createOscillator();
-      const subGain = ctx.createGain();
-      sub.type = 'triangle';
-      sub.frequency.setValueAtTime(180, now);
-      sub.frequency.exponentialRampToValueAtTime(55, now + 0.22);
-      subGain.gain.setValueAtTime(vol * 0.85, now);
-      subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.23);
-      sub.connect(subGain);
-      subGain.connect(ctx.destination);
-      sub.start(now);
-      sub.stop(now + 0.24);
+      // High-caliber sniper crack: blistering muzzle report + booming sub + crisp bolt ring
+      this.playNoiseBurst(ctx, 0.06, vol * 1.35, 3400 * pitchJitter, 'highpass');
+      this.playNoiseBurst(ctx, 0.26, vol * 1.05, 820 * pitchJitter, 'bandpass');
+      this.playPunchTransient(ctx, 210 * pitchJitter, 38, 0.22, vol * 1.15);
     }
+  }
+
+  playScope(entering: boolean): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(entering ? 520 : 410, now);
+    o.frequency.exponentialRampToValueAtTime(entering ? 760 : 290, now + 0.045);
+    g.gain.setValueAtTime(0.055, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    o.connect(g);
+    g.connect(ctx.destination);
+    o.start(now);
+    o.stop(now + 0.055);
+  }
+
+  private playPunchTransient(
+    ctx: AudioContext,
+    startHz: number,
+    endHz: number,
+    duration: number,
+    volume: number,
+  ): void {
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(startHz, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, endHz), now + duration);
+    gain.gain.setValueAtTime(volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.01);
   }
 
   playHitConfirm(headshot: boolean, ko: boolean): void {
@@ -211,18 +219,25 @@ export class ArenaAudio {
     });
   }
 
-  private playNoiseBurst(ctx: AudioContext, duration: number, volume: number, filterHz: number): void {
+  private playNoiseBurst(
+    ctx: AudioContext,
+    duration: number,
+    volume: number,
+    filterHz: number,
+    filterType: BiquadFilterType = 'bandpass',
+  ): void {
     const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * duration));
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+      const env = Math.pow(1 - i / bufferSize, 1.5);
+      data[i] = (Math.random() * 2 - 1) * env;
     }
     const source = ctx.createBufferSource();
     source.buffer = buffer;
 
     const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
+    filter.type = filterType;
     filter.frequency.value = filterHz;
 
     const gain = ctx.createGain();

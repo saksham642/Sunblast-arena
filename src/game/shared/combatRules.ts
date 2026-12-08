@@ -1,9 +1,21 @@
 import type { CombatantSnapshot, GameMode, TeamId, Vec3, WeaponId, WeaponSpec } from './types';
 
 export const MATCH_DURATION_SEC = 180;
-export const MATCH_TARGET_TAGS_FFA = 15;
-export const MATCH_TARGET_TAGS_TEAMS = 25;
+export const SOLO_MIN_DURATION_SEC = 150;
+export const SOLO_MAX_DURATION_SEC = 300;
+export const SOLO_DEFAULT_DURATION_SEC = 180;
+export const MATCH_DURATION_TEAMS_SEC = 480;
+export const MATCH_TARGET_TAGS_FFA = 0; // Solo Master is timer-based (most kills wins)
+export const MATCH_TARGET_TAGS_TEAMS = 60;
+export const TARGET_ROSTER_SIZE_FFA = 8;
+export const MAX_PLAYERS_SOLO_MASTER = 30;
+export const TARGET_ROSTER_SIZE_TEAMS = 8;
 export const RESPAWN_DELAY_SEC = 2.6;
+
+export function clampSoloDuration(sec?: number): number {
+  if (typeof sec !== 'number' || !Number.isFinite(sec)) return SOLO_DEFAULT_DURATION_SEC;
+  return Math.max(SOLO_MIN_DURATION_SEC, Math.min(SOLO_MAX_DURATION_SEC, Math.round(sec)));
+}
 
 export const WEAPONS: Record<WeaponId, WeaponSpec> = {
   pulse: {
@@ -276,18 +288,19 @@ export function checkMatchWinner(
 
   if (mode === 'teams') {
     if (sunScore >= target || reefScore >= target || timeRemaining <= 0) {
-      if (sunScore > reefScore) return { finished: true, winnerName: 'Sun Squad', winnerTeam: 'sun' };
-      if (reefScore > sunScore) return { finished: true, winnerName: 'Reef Squad', winnerTeam: 'reef' };
+      if (sunScore > reefScore) return { finished: true, winnerName: 'Red Team', winnerTeam: 'sun' };
+      if (reefScore > sunScore) return { finished: true, winnerName: 'Blue Team', winnerTeam: 'reef' };
       return { finished: true, winnerName: 'Draw Match' };
     }
     return { finished: false, winnerName: '' };
   }
 
+  // Solo Master: match runs for the chosen duration (2:30 - 5:00); most kills wins
   const sorted = [...combatants].sort((a, b) => b.tags - a.tags || a.taggedByCount - b.taggedByCount);
   const leader = sorted[0];
   if (!leader) return { finished: false, winnerName: '' };
 
-  if (leader.tags >= target || timeRemaining <= 0) {
+  if (timeRemaining <= 0) {
     return { finished: true, winnerName: leader.name, winnerTeam: leader.team };
   }
   return { finished: false, winnerName: '' };

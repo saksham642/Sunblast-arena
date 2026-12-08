@@ -1,6 +1,7 @@
 import React from 'react';
 import type { GamePhase, MatchResultsSnapshot } from '../game/shared/types';
 import type { QualityPreset, ResolvedQualityTier } from '../game/shared/qualitySettings';
+import { WEAPON_SKIN_ORDER, WEAPON_SKINS, type WeaponSkinId } from '../game/shared/weaponSkins';
 
 interface StatusModalProps {
   phase: GamePhase;
@@ -8,7 +9,9 @@ interface StatusModalProps {
   roomId: string;
   qualityPreset: QualityPreset;
   activeQualityTier: ResolvedQualityTier;
+  weaponSkin: WeaponSkinId;
   onQualityChange: (q: QualityPreset) => void;
+  onSkinChange: (s: WeaponSkinId) => void;
   onResume: () => void;
   onRematch: () => void;
   onReturnTitle: () => void;
@@ -27,7 +30,9 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   roomId,
   qualityPreset,
   activeQualityTier,
+  weaponSkin,
   onQualityChange,
+  onSkinChange,
   onResume,
   onRematch,
   onReturnTitle,
@@ -48,6 +53,37 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           <p className="text-xs text-slate-300 mb-5">
             Arena Room <span className="font-mono-num font-bold text-[#38bdf8]">{roomId}</span>
           </p>
+
+          <div className="text-left mb-4">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-xs font-medium text-slate-300">Blaster Skin</span>
+              <span className="text-[11px] font-semibold text-[#fbbf24]">
+                {WEAPON_SKINS[weaponSkin].name}
+              </span>
+            </div>
+            <div className="grid grid-cols-6 gap-1.5 p-1.5 rounded-lg bg-[#0d1522] border border-white/15">
+              {WEAPON_SKIN_ORDER.map((skinId) => {
+                const spec = WEAPON_SKINS[skinId];
+                const selected = weaponSkin === skinId;
+                return (
+                  <button
+                    key={skinId}
+                    type="button"
+                    onClick={() => onSkinChange(skinId)}
+                    aria-label={`Select ${spec.name} blaster skin`}
+                    aria-pressed={selected}
+                    title={spec.name}
+                    className={`h-8 rounded-md transition-transform cursor-pointer ${
+                      selected
+                        ? 'ring-2 ring-white scale-[1.04]'
+                        : 'opacity-80 hover:opacity-100 border border-white/20'
+                    }`}
+                    style={{ background: spec.swatchGradient }}
+                  />
+                );
+              })}
+            </div>
+          </div>
 
           <div className="text-left mb-5">
             <div className="flex items-center justify-between mb-1.5">
@@ -133,7 +169,8 @@ export const StatusModal: React.FC<StatusModalProps> = ({
               Winner: <strong className="text-white">{results.winnerName}</strong>
               {results.mode === 'teams' && (
                 <span className="font-mono-num text-slate-300 ml-2">
-                  (Sun {results.sunScore} – {results.reefScore} Reef)
+                  (<span className="text-[#f87171] font-semibold">Red {results.sunScore}</span> –{' '}
+                  <span className="text-[#60a5fa] font-semibold">{results.reefScore} Blue</span>)
                 </span>
               )}
             </p>
@@ -146,7 +183,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
               <div className="font-mono-num text-2xl font-bold text-[#fbbf24]">#{results.localRank}</div>
             </div>
             <div className="rounded-lg bg-[#0d1522] border border-white/10 p-3 text-center">
-              <div className="text-[11px] uppercase tracking-wider text-slate-400">Tags</div>
+              <div className="text-[11px] uppercase tracking-wider text-slate-400">Kills</div>
               <div className="font-mono-num text-2xl font-bold text-white">{results.localTags}</div>
             </div>
             <div className="rounded-lg bg-[#0d1522] border border-white/10 p-3 text-center">
@@ -156,29 +193,38 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           </div>
 
           {/* Compact Standings Table */}
-          <div className="rounded-lg bg-[#0d1522] border border-white/10 overflow-hidden mb-5">
+          <div className="rounded-lg bg-[#0d1522] border border-white/10 overflow-y-auto max-h-60 mb-5">
             <table className="w-full text-xs text-left">
               <thead className="bg-white/5 text-slate-400 uppercase text-[10px]">
                 <tr>
                   <th className="py-2 px-3">#</th>
                   <th className="py-2 px-3">Player</th>
-                  <th className="py-2 px-3 text-right">Tags</th>
+                  <th className="py-2 px-3 text-right">Kills</th>
                   <th className="py-2 px-3 text-right">Best Streak</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
-                {results.standings.slice(0, 6).map((row, idx) => (
+                {results.standings.slice(0, results.mode === 'teams' ? 8 : 10).map((row, idx) => (
                   <tr
                     key={row.id}
                     className={row.id === results.localId ? 'bg-[#f59e0b]/15 text-white font-semibold' : 'text-slate-200'}
                   >
-                    <td className="py-2 px-3 font-mono-num">{idx + 1}</td>
-                    <td className="py-2 px-3">
+                    <td className="py-1.5 px-3 font-mono-num">{idx + 1}</td>
+                    <td className="py-1.5 px-3">
+                      {results.mode === 'teams' && (
+                        <span
+                          className={`inline-block text-[10px] font-bold uppercase mr-2 ${
+                            row.team === 'sun' ? 'text-[#f87171]' : 'text-[#60a5fa]'
+                          }`}
+                        >
+                          {row.team === 'sun' ? 'RED' : 'BLUE'}
+                        </span>
+                      )}
                       {row.name}
                       {row.isBot ? <span className="text-slate-400 ml-1.5 text-[10px]">BOT</span> : null}
                     </td>
-                    <td className="py-2 px-3 text-right font-mono-num font-bold">{row.tags}</td>
-                    <td className="py-2 px-3 text-right font-mono-num text-slate-300">{row.bestStreak}</td>
+                    <td className="py-1.5 px-3 text-right font-mono-num font-bold">{row.tags}</td>
+                    <td className="py-1.5 px-3 text-right font-mono-num text-slate-300">{row.bestStreak}</td>
                   </tr>
                 ))}
               </tbody>

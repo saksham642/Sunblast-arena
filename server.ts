@@ -16,11 +16,15 @@ import {
   applyCombatDamage,
   canDamageTarget,
   checkMatchWinner,
-  MATCH_DURATION_SEC,
+  clampSoloDuration,
+  MATCH_DURATION_TEAMS_SEC,
   MATCH_TARGET_TAGS_FFA,
   MATCH_TARGET_TAGS_TEAMS,
+  MAX_PLAYERS_SOLO_MASTER,
   raycastCombatantHit,
   RESPAWN_DELAY_SEC,
+  TARGET_ROSTER_SIZE_FFA,
+  TARGET_ROSTER_SIZE_TEAMS,
   WEAPONS,
 } from './src/game/shared/combatRules';
 import { BotBrain, createBotBrain, stepBotActor, weaponForArchetype } from './src/game/shared/botAi';
@@ -44,7 +48,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const TARGET_ROSTER_SIZE = 6;
 const TICK_RATE = 20;
 
 interface ServerPlayer {
@@ -67,6 +70,8 @@ interface ServerBot {
 interface GameRoom {
   roomId: string;
   mode: GameMode;
+  matchDurationSec: number;
+  maxPlayers: number;
   matchTimeRemaining: number;
   matchElapsed: number;
   matchOver: boolean;
@@ -87,15 +92,32 @@ const BOT_PROFILES: Array<{ name: string; archetype: BotArchetype; color: string
   { name: 'Sunny', archetype: 'flanker', color: '#facc15' },
   { name: 'Riptide', archetype: 'brawler', color: '#f472b6' },
   { name: 'Atlas', archetype: 'ranger', color: '#a78bfa' },
+  { name: 'Blaze', archetype: 'flanker', color: '#fb7185' },
+  { name: 'Frost', archetype: 'brawler', color: '#38bdf8' },
+  { name: 'Nova', archetype: 'ranger', color: '#34d399' },
+  { name: 'Orion', archetype: 'flanker', color: '#fbbf24' },
 ];
 
 const TEAM_COLORS: Record<TeamId, string> = {
-  sun: '#f59e0b',
-  reef: '#06b6d4',
+  sun: '#ef4444',
+  reef: '#3b82f6',
   solo: '#38bdf8',
 };
 
-const SOLO_PALETTE = ['#f59e0b', '#06b6d4', '#f43f5e', '#10b981', '#8b5cf6', '#ec4899'];
+const SOLO_PALETTE = [
+  '#f59e0b',
+  '#06b6d4',
+  '#f43f5e',
+  '#10b981',
+  '#8b5cf6',
+  '#ec4899',
+  '#38bdf8',
+  '#fb923c',
+  '#a3e635',
+  '#e879f9',
+  '#facc15',
+  '#2dd4bf',
+];
 
 const rooms = new Map<string, GameRoom>();
 let eventCounter = 1;
@@ -174,12 +196,33 @@ function assignTeam(room: GameRoom, preferred?: TeamId): TeamId {
 }
 
 function balanceBots(room: GameRoom): void {
-  const neededBots = Math.max(1, TARGET_ROSTER_SIZE - room.players.size);
+  const targetSize = room.mode === 'teams' ? TARGET_ROSTER_SIZE_TEAMS : TARGET_ROSTER_SIZE_FFA;
+  // Solo Master supports up to 30 live players; bots smoothly fill up to 8 when fewer humans are online
+  const minBots = room.mode === 'ffa' && room.players.size <= 1 ? 1 : 0;
+  const neededBots = Math.max(minBots, targetSize - room.players.size);
 
   while (room.bots.size > neededBots) {
-    const firstKey = room.bots.keys().next().value;
-    if (!firstKey) break;
-    room.bots.delete(firstKey);
+    let keyToRemove: string | undefined;
+    if (room.mode === 'teams') {
+      let sunCount = 0;
+      let reefCount = 0;
+      for (const c of getAllCombatants(room)) {
+        if (c.team === 'sun') sunCount++;
+        else if (c.team === 'reef') reefCount++;
+      }
+      const heavierTeam: TeamId = sunCount >= reefCount ? 'sun' : 'reef';
+      for (const [k, bot] of room.bots.entries()) {
+        if (bot.combatant.team === heavierTeam) {
+          keyToRemove = k;
+          break;
+        }
+      }
+    }
+    if (!keyToRemove) {
+      keyToRemove = room.bots.keys().next().value;
+    }
+    if (!keyToRemove) break;
+    room.bots.delete(keyToRemove);
   }
 
   while (room.bots.size < neededBots) {
@@ -223,15 +266,27 @@ function balanceBots(room: GameRoom): void {
   }
 }
 
-function getOrCreateRoom(rawRoomId: string, mode: GameMode): GameRoom {
+function getOrCreateRoom(rawRoomId: string, mode: GameMode, requestedDurationSec?: number): GameRoom {
   const roomId = sanitizeRoomId(rawRoomId);
+  const desiredDuration = mode === 'teams' ? MATCH_DURATION_TEAMS_SEC : clampSoloDuration(requestedDurationSec);
   const existing = rooms.get(roomId);
-  if (existing) return existing;
+  if (existing) {
+    if (
+      existing.players.size === 0 &&
+      (existing.mode !== mode || (mode === 'ffa' && existing.matchDurationSec !== desiredDuration))
+    ) {
+      rooms.delete(roomId);
+    } else {
+      return existing;
+    }
+  }
 
   const room: GameRoom = {
     roomId,
     mode,
-    matchTimeRemaining: MATCH_DURATION_SEC,
+    matchDurationSec: desiredDuration,
+    maxPlayers: mode === 'teams' ? TARGET_ROSTER_SIZE_TEAMS : MAX_PLAYERS_SOLO_MASTER,
+    matchTimeRemaining: desiredDuration,
     matchElapsed: 0,
     matchOver: false,
     sunScore: 0,
@@ -253,6 +308,7 @@ function buildRoomState(room: GameRoom): RoomStatePayload {
     mode: room.mode,
     matchTimeRemaining: Math.max(0, Math.ceil(room.matchTimeRemaining)),
     matchTargetTags: room.mode === 'teams' ? MATCH_TARGET_TAGS_TEAMS : MATCH_TARGET_TAGS_FFA,
+    maxPlayers: room.maxPlayers,
     matchOver: room.matchOver,
     sunScore: room.sunScore,
     reefScore: room.reefScore,
@@ -265,7 +321,11 @@ function buildRoomState(room: GameRoom): RoomStatePayload {
 
 function sendJson(ws: WebSocket, msg: ServerMessage): void {
   if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(msg));
+    try {
+      ws.send(JSON.stringify(msg));
+    } catch {
+      // ignore closed socket race
+    }
   }
 }
 
@@ -273,7 +333,11 @@ function broadcast(room: GameRoom, msg: ServerMessage): void {
   const payload = JSON.stringify(msg);
   for (const p of room.players.values()) {
     if (p.ws.readyState === WebSocket.OPEN) {
-      p.ws.send(payload);
+      try {
+        p.ws.send(payload);
+      } catch {
+        // ignore closed socket race
+      }
     }
   }
 }
@@ -315,7 +379,7 @@ function buildResultsForPlayer(room: GameRoom, winnerName: string, winnerTeam: T
 }
 
 function resetRoomMatch(room: GameRoom): void {
-  room.matchTimeRemaining = MATCH_DURATION_SEC;
+  room.matchTimeRemaining = room.matchDurationSec;
   room.matchElapsed = 0;
   room.matchOver = false;
   room.sunScore = 0;
@@ -675,29 +739,68 @@ async function startServer() {
       roomId: r.roomId,
       mode: r.mode,
       humans: r.players.size,
+      maxPlayers: r.maxPlayers,
       totalCombatants: r.players.size + r.bots.size,
+      matchDurationSec: r.matchDurationSec,
       timeRemaining: Math.ceil(r.matchTimeRemaining),
     }));
     res.json({ rooms: list });
   });
 
-  // WebSocket multiplayer server on /ws
+  // WebSocket multiplayer server on /ws (non-destructive upgrade handler so proxy/Vite traffic is never broken)
   const wss = new WebSocketServer({ noServer: true });
+  wss.on('error', (err) => {
+    console.error('WebSocketServer error:', err.message);
+  });
 
   server.on('upgrade', (request, socket, head) => {
-    const url = new URL(request.url || '/', `http://${request.headers.host}`);
-    if (url.pathname === '/ws') {
+    socket.on('error', () => {
+      // prevent unhandled ECONNRESET / EPIPE crashes
+    });
+    let pathname = '/';
+    try {
+      const parsed = new URL(request.url || '/', 'http://localhost');
+      pathname = parsed.pathname;
+    } catch {
+      return;
+    }
+    if (pathname === '/ws' || pathname === '/ws/') {
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
       });
-    } else {
-      socket.destroy();
     }
   });
+
+  // Periodic WebSocket keepalive ping for Cloud Run / HTTPS reverse proxies
+  const pingInterval = setInterval(() => {
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        try {
+          client.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, 25000);
+  server.on('close', () => clearInterval(pingInterval));
 
   wss.on('connection', (ws) => {
     let activeRoom: GameRoom | null = null;
     let activePlayer: ServerPlayer | null = null;
+
+    const detachPlayer = () => {
+      if (activeRoom && activePlayer) {
+        activeRoom.players.delete(activePlayer.id);
+        balanceBots(activeRoom);
+        activeRoom = null;
+        activePlayer = null;
+      }
+    };
+
+    ws.on('error', () => {
+      detachPlayer();
+    });
 
     ws.on('message', (raw) => {
       let msg: ClientMessage;
@@ -714,7 +817,18 @@ async function startServer() {
           balanceBots(activeRoom);
         }
 
-        const room = getOrCreateRoom(msg.roomId || 'SUN-01', msg.mode === 'teams' ? 'teams' : 'ffa');
+        const requestedMode: GameMode = msg.mode === 'teams' ? 'teams' : 'ffa';
+        let targetRoomId = sanitizeRoomId(msg.roomId || 'SUN-01');
+        let room = getOrCreateRoom(targetRoomId, requestedMode, msg.matchDurationSec);
+        // If room has reached max human capacity (30 for Solo Master, 8 for 4v4 Team Clash), route to an overflow room
+        if (room.players.size >= room.maxPlayers) {
+          let suffix = 2;
+          while (room.players.size >= room.maxPlayers && suffix < 20) {
+            targetRoomId = sanitizeRoomId(`${targetRoomId.slice(0, 9)}-${suffix}`);
+            room = getOrCreateRoom(targetRoomId, requestedMode, msg.matchDurationSec);
+            suffix++;
+          }
+        }
         const playerId = nextId('player');
         const team = assignTeam(room, msg.preferredTeam);
         const preferVista = room.players.size === 0;
@@ -827,10 +941,7 @@ async function startServer() {
     });
 
     ws.on('close', () => {
-      if (activeRoom && activePlayer) {
-        activeRoom.players.delete(activePlayer.id);
-        balanceBots(activeRoom);
-      }
+      detachPlayer();
     });
   });
 
@@ -846,7 +957,10 @@ async function startServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

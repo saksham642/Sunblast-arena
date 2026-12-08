@@ -126,6 +126,7 @@ export interface RoomStatePayload {
   mode: GameMode;
   matchTimeRemaining: number;
   matchTargetTags: number;
+  maxPlayers: number;
   matchOver: boolean;
   sunScore: number;
   reefScore: number;
@@ -141,6 +142,7 @@ export type ClientMessage =
       roomId: string;
       name: string;
       mode: GameMode;
+      matchDurationSec?: number;
       preferredTeam?: TeamId;
     }
   | {

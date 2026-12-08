@@ -1,6 +1,9 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { BotArchetype, WeaponId } from './shared/types';
 import { WEAPONS } from './shared/combatRules';
+import { DEFAULT_WEAPON_SKIN, WEAPON_SKINS, type WeaponSkinId } from './shared/weaponSkins';
+import { WeaponSkinMaterialController } from './weaponSkinMaterials';
 
 export interface TrooperRig {
   group: THREE.Group;
@@ -9,7 +12,7 @@ export interface TrooperRig {
   rightLeg: THREE.Mesh;
   rightArm: THREE.Group;
   leftArm: THREE.Mesh;
-  armorMat: THREE.MeshStandardMaterial;
+  armorMat: THREE.MeshLambertMaterial;
   labelSprite: THREE.Sprite;
   hpBarCanvas: HTMLCanvasElement;
   hpBarTex: THREE.CanvasTexture;
@@ -21,59 +24,104 @@ export interface TrooperRig {
   dispose: () => void;
 }
 
-// Shared trooper geometry & base material cache (eliminates per-combatant WebGL buffer/shader churn)
+function bakedPart(
+  geo: THREE.BufferGeometry,
+  x: number,
+  y: number,
+  z: number,
+  rotX = 0,
+): THREE.BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo.clone();
+  const mat = new THREE.Matrix4().compose(
+    new THREE.Vector3(x, y, z),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(rotX, 0, 0)),
+    new THREE.Vector3(1, 1, 1),
+  );
+  g.applyMatrix4(mat);
+  if (!g.getAttribute('normal')) g.computeVertexNormals();
+  for (const attr of Object.keys(g.attributes)) {
+    if (attr !== 'position' && attr !== 'normal') {
+      g.deleteAttribute(attr);
+    }
+  }
+  geo.dispose();
+  return g;
+}
+
+function mergeBaked(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const merged = mergeGeometries(parts, false)!;
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+// Shared merged trooper geometry & Lambert material cache (cuts per-bot draw calls from 15 down to 8!)
 let sharedTrooperAssets: {
   shadowGeo: THREE.CircleGeometry;
   legGeo: THREE.BoxGeometry;
-  torsoStdGeo: THREE.BoxGeometry;
-  torsoWideGeo: THREE.BoxGeometry;
-  badgeStdGeo: THREE.BoxGeometry;
-  badgeWideGeo: THREE.BoxGeometry;
-  packGeo: THREE.BoxGeometry;
-  headGeo: THREE.BoxGeometry;
-  visorGeo: THREE.BoxGeometry;
-  pauldronGeo: THREE.BoxGeometry;
-  antennaGeo: THREE.CylinderGeometry;
-  tipGeo: THREE.SphereGeometry;
-  finGeo: THREE.BoxGeometry;
   leftArmGeo: THREE.BoxGeometry;
-  rightArmGeo: THREE.BoxGeometry;
+  packGeo: THREE.BoxGeometry;
+  armorStdGeo: THREE.BufferGeometry;
+  armorWideGeo: THREE.BufferGeometry;
+  trimBrawlerGeo: THREE.BufferGeometry;
+  trimRangerGeo: THREE.BufferGeometry;
+  trimFlankerGeo: THREE.BufferGeometry;
+  visorStdGeo: THREE.BufferGeometry;
+  visorRangerGeo: THREE.BufferGeometry;
+  rightArmArmorGeo: THREE.BufferGeometry;
   blasterBodyGeo: THREE.BoxGeometry;
-  blasterStripeGeo: THREE.BoxGeometry;
-  suitMat: THREE.MeshStandardMaterial;
-  trimMat: THREE.MeshStandardMaterial;
+  suitMat: THREE.MeshLambertMaterial;
+  trimMat: THREE.MeshLambertMaterial;
 } | null = null;
 
 function getSharedTrooperAssets() {
   if (!sharedTrooperAssets) {
     sharedTrooperAssets = {
-      shadowGeo: new THREE.CircleGeometry(0.62, 12),
+      shadowGeo: new THREE.CircleGeometry(0.62, 10),
       legGeo: new THREE.BoxGeometry(0.24, 0.72, 0.26),
-      torsoStdGeo: new THREE.BoxGeometry(0.6, 0.66, 0.38),
-      torsoWideGeo: new THREE.BoxGeometry(0.74, 0.66, 0.38),
-      badgeStdGeo: new THREE.BoxGeometry(0.35, 0.22, 0.42),
-      badgeWideGeo: new THREE.BoxGeometry(0.43, 0.22, 0.42),
-      packGeo: new THREE.BoxGeometry(0.42, 0.46, 0.22),
-      headGeo: new THREE.BoxGeometry(0.44, 0.42, 0.44),
-      visorGeo: new THREE.BoxGeometry(0.38, 0.16, 0.1),
-      pauldronGeo: new THREE.BoxGeometry(0.28, 0.28, 0.42),
-      antennaGeo: new THREE.CylinderGeometry(0.03, 0.04, 0.48, 5),
-      tipGeo: new THREE.SphereGeometry(0.07, 6, 6),
-      finGeo: new THREE.BoxGeometry(0.07, 0.24, 0.26),
       leftArmGeo: new THREE.BoxGeometry(0.18, 0.56, 0.2),
-      rightArmGeo: new THREE.BoxGeometry(0.18, 0.48, 0.18),
+      packGeo: new THREE.BoxGeometry(0.42, 0.46, 0.22),
+      // Merged torso + head into 1 draw call
+      armorStdGeo: mergeBaked([
+        bakedPart(new THREE.BoxGeometry(0.6, 0.66, 0.38), 0, 1.04, 0),
+        bakedPart(new THREE.BoxGeometry(0.44, 0.42, 0.44), 0, 1.58, 0),
+      ]),
+      armorWideGeo: mergeBaked([
+        bakedPart(new THREE.BoxGeometry(0.74, 0.66, 0.38), 0, 1.04, 0),
+        bakedPart(new THREE.BoxGeometry(0.44, 0.42, 0.44), 0, 1.58, 0),
+      ]),
+      // Merged archetype trim (chest badge + pauldrons / antenna / fins) into 1 draw call
+      trimBrawlerGeo: mergeBaked([
+        bakedPart(new THREE.BoxGeometry(0.43, 0.22, 0.42), 0, 1.12, -0.02),
+        bakedPart(new THREE.BoxGeometry(0.28, 0.28, 0.42), -0.48, 1.28, 0),
+        bakedPart(new THREE.BoxGeometry(0.28, 0.28, 0.42), 0.48, 1.28, 0),
+      ]),
+      trimRangerGeo: mergeBaked([
+        bakedPart(new THREE.BoxGeometry(0.35, 0.22, 0.42), 0, 1.12, -0.02),
+        bakedPart(new THREE.CylinderGeometry(0.03, 0.04, 0.48, 5), 0.18, 1.98, 0.06),
+      ]),
+      trimFlankerGeo: mergeBaked([
+        bakedPart(new THREE.BoxGeometry(0.35, 0.22, 0.42), 0, 1.12, -0.02),
+        bakedPart(new THREE.BoxGeometry(0.07, 0.24, 0.26), -0.24, 1.72, 0.06, -0.35),
+        bakedPart(new THREE.BoxGeometry(0.07, 0.24, 0.26), 0.24, 1.72, 0.06, -0.35),
+      ]),
+      // Merged visor (+ ranger antenna tip) into 1 draw call
+      visorStdGeo: bakedPart(new THREE.BoxGeometry(0.38, 0.16, 0.1), 0, 1.6, -0.2),
+      visorRangerGeo: mergeBaked([
+        bakedPart(new THREE.BoxGeometry(0.38, 0.16, 0.1), 0, 1.6, -0.2),
+        bakedPart(new THREE.SphereGeometry(0.07, 6, 5), 0.18, 2.22, 0.06),
+      ]),
+      rightArmArmorGeo: bakedPart(new THREE.BoxGeometry(0.18, 0.48, 0.18), 0, -0.14, -0.14, Math.PI / 2.2),
       blasterBodyGeo: new THREE.BoxGeometry(0.14, 0.18, 0.68),
-      blasterStripeGeo: new THREE.BoxGeometry(0.16, 0.07, 0.45),
-      suitMat: new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.82, metalness: 0.1 }),
-      trimMat: new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35, metalness: 0.4 }),
+      suitMat: new THREE.MeshLambertMaterial({ color: 0x1e293b }),
+      trimMat: new THREE.MeshLambertMaterial({ color: 0xf8fafc }),
     };
   }
   return sharedTrooperAssets;
 }
 
 /**
- * Builds a composite 11-part articulated sport-armored trooper pivoted at bottom-center (y=0)
- * using shared BufferGeometries & shared materials for low-end GPU performance.
+ * Builds an articulated sport-armored trooper pivoted at bottom-center (y=0)
+ * using merged shared BufferGeometries & fast MeshLambertMaterials for maximum FPS.
  */
 export function createTrooperRig(
   colorHex: string,
@@ -88,24 +136,19 @@ export function createTrooperRig(
   group.add(bodyGroup);
 
   const primaryColor = new THREE.Color(colorHex);
-  const armorMat = new THREE.MeshStandardMaterial({
+  const armorMat = new THREE.MeshLambertMaterial({
     color: primaryColor,
-    roughness: 0.62,
-    metalness: 0.18,
   });
 
-  const visorMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    emissive: primaryColor,
-    emissiveIntensity: 0.45,
-    roughness: 0.14,
-    metalness: 0.5,
+  const visorColor = new THREE.Color(0x0f172a).lerp(primaryColor, 0.22);
+  const visorMat = new THREE.MeshBasicMaterial({
+    color: visorColor,
   });
 
   const shadowMat = new THREE.MeshBasicMaterial({
     map: contactShadowTex,
     transparent: true,
-    opacity: 0.48,
+    opacity: 0.45,
     depthWrite: false,
   });
 
@@ -125,50 +168,25 @@ export function createTrooperRig(
   bodyGroup.add(rightLeg);
 
   const isBrawler = archetype === 'brawler';
+  const isRanger = archetype === 'ranger';
   const torsoWidth = isBrawler ? 0.74 : 0.6;
-  const torso = new THREE.Mesh(isBrawler ? assets.torsoWideGeo : assets.torsoStdGeo, armorMat);
-  torso.position.set(0, 1.04, 0);
-  torso.castShadow = castShadows;
-  bodyGroup.add(torso);
 
-  const chestBadge = new THREE.Mesh(isBrawler ? assets.badgeWideGeo : assets.badgeStdGeo, assets.trimMat);
-  chestBadge.position.set(0, 1.12, -0.02);
-  bodyGroup.add(chestBadge);
+  const armorMesh = new THREE.Mesh(isBrawler ? assets.armorWideGeo : assets.armorStdGeo, armorMat);
+  armorMesh.castShadow = castShadows;
+  bodyGroup.add(armorMesh);
+
+  const trimMesh = new THREE.Mesh(
+    isBrawler ? assets.trimBrawlerGeo : isRanger ? assets.trimRangerGeo : assets.trimFlankerGeo,
+    assets.trimMat,
+  );
+  bodyGroup.add(trimMesh);
 
   const pack = new THREE.Mesh(assets.packGeo, assets.suitMat);
   pack.position.set(0, 1.08, 0.25);
   bodyGroup.add(pack);
 
-  const head = new THREE.Mesh(assets.headGeo, armorMat);
-  head.position.set(0, 1.58, 0);
-  head.castShadow = castShadows;
-  bodyGroup.add(head);
-
-  const visor = new THREE.Mesh(assets.visorGeo, visorMat);
-  visor.position.set(0, 1.6, -0.2);
+  const visor = new THREE.Mesh(isRanger ? assets.visorRangerGeo : assets.visorStdGeo, visorMat);
   bodyGroup.add(visor);
-
-  if (isBrawler) {
-    const pL = new THREE.Mesh(assets.pauldronGeo, assets.trimMat);
-    pL.position.set(-0.48, 1.28, 0);
-    const pR = new THREE.Mesh(assets.pauldronGeo, assets.trimMat);
-    pR.position.set(0.48, 1.28, 0);
-    bodyGroup.add(pL, pR);
-  } else if (archetype === 'ranger') {
-    const antenna = new THREE.Mesh(assets.antennaGeo, assets.trimMat);
-    antenna.position.set(0.18, 1.98, 0.06);
-    const tip = new THREE.Mesh(assets.tipGeo, visorMat);
-    tip.position.set(0.18, 2.22, 0.06);
-    bodyGroup.add(antenna, tip);
-  } else {
-    const finL = new THREE.Mesh(assets.finGeo, assets.trimMat);
-    finL.position.set(-0.24, 1.72, 0.06);
-    finL.rotation.x = -0.35;
-    const finR = new THREE.Mesh(assets.finGeo, assets.trimMat);
-    finR.position.set(0.24, 1.72, 0.06);
-    finR.rotation.x = -0.35;
-    bodyGroup.add(finL, finR);
-  }
 
   const leftArm = new THREE.Mesh(assets.leftArmGeo, armorMat);
   leftArm.position.set(-(torsoWidth * 0.5 + 0.12), 1.02, -0.05);
@@ -178,22 +196,16 @@ export function createTrooperRig(
   const rightArm = new THREE.Group();
   rightArm.position.set(torsoWidth * 0.5 + 0.12, 1.18, -0.06);
 
-  const armMesh = new THREE.Mesh(assets.rightArmGeo, armorMat);
-  armMesh.position.set(0, -0.14, -0.14);
-  armMesh.rotation.x = Math.PI / 2.2;
+  const armMesh = new THREE.Mesh(assets.rightArmArmorGeo, armorMat);
   rightArm.add(armMesh);
 
   const blasterBody = new THREE.Mesh(assets.blasterBodyGeo, assets.suitMat);
   blasterBody.position.set(0, -0.08, -0.45);
   rightArm.add(blasterBody);
 
-  const blasterStripe = new THREE.Mesh(assets.blasterStripeGeo, visorMat);
-  blasterStripe.position.set(0, -0.04, -0.5);
-  rightArm.add(blasterStripe);
-
   bodyGroup.add(rightArm);
 
-  // Compact 192x48 nameplate canvas (lower texture upload cost)
+  // Compact 192x48 nameplate canvas
   const hpBarCanvas = document.createElement('canvas');
   hpBarCanvas.width = 192;
   hpBarCanvas.height = 48;
@@ -235,7 +247,7 @@ export function createTrooperRig(
 }
 
 export function updateTrooperNameplate(rig: TrooperRig, name: string, hpRatio: number, colorHex: string): void {
-  const clamped = Math.max(0, Math.min(1, Math.round(hpRatio * 16) / 16));
+  const clamped = Math.max(0, Math.min(1, Math.round(hpRatio * 8) / 8));
   if (rig.lastName === name && rig.lastHpRatio === clamped) return;
   rig.lastName = name;
   rig.lastHpRatio = clamped;
@@ -273,96 +285,222 @@ export interface WeaponViewmodelRig {
   muzzleFlash: THREE.Mesh;
   muzzleLight: THREE.PointLight;
   setActiveWeapon: (weapon: WeaponId) => void;
+  setSkin: (skin: WeaponSkinId) => void;
+  getSkin: () => WeaponSkinId;
+  updateAnimation: (elapsedSec: number, dt: number, recoilAmount: number) => void;
   dispose: () => void;
 }
 
-export function createWeaponViewmodels(): WeaponViewmodelRig {
+export function createWeaponViewmodels(initialSkin: WeaponSkinId = DEFAULT_WEAPON_SKIN): WeaponViewmodelRig {
   const root = new THREE.Group();
-  root.position.set(0.28, -0.25, -0.46);
+  root.position.set(0.27, -0.23, -0.44);
 
-  const chassisDark = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72, metalness: 0.2 });
-  const whiteShell = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.42, metalness: 0.15 });
-  const brushedMetal = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.22, metalness: 0.82 });
+  const skinCtrl = new WeaponSkinMaterialController(initialSkin);
+  const { shellMat, chassisMat, barrelMat, coreGlowMat, accentGlowMat } = skinCtrl;
 
-  const makeGlowMat = (hex: number) =>
-    new THREE.MeshStandardMaterial({
-      color: hex,
-      emissive: hex,
-      emissiveIntensity: 1.4,
-      roughness: 0.18,
-      metalness: 0.1,
-    });
+  const ownedGeometries: THREE.BufferGeometry[] = [];
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    ownedGeometries.push(g);
+    return g;
+  };
 
+  const scopeLensMat = new THREE.MeshStandardMaterial({
+    color: 0x0b2a35,
+    emissive: 0x0e7490,
+    emissiveIntensity: 0.45,
+    roughness: 0.08,
+    metalness: 0.9,
+  });
+
+  // --- 1. PULSE CARBINE (tactical rifle + mounted 2x optical scope + animated barrel gyro ring) ---
   const pulse = new THREE.Group();
-  const pBody = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.14, 0.48), whiteShell);
-  const pLower = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.08, 0.42), chassisDark);
-  pLower.position.set(0, -0.08, 0.02);
-  const pBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 0.34, 8), brushedMetal);
+  const pBody = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.118, 0.142, 0.48)), shellMat);
+  const pFore = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.104, 0.102, 0.24)), shellMat);
+  pFore.position.set(0, 0.014, -0.28);
+  const pLower = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.094, 0.076, 0.44)), chassisMat);
+  pLower.position.set(0, -0.078, 0.02);
+  const pBarrel = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.022, 0.026, 0.36, 10)), barrelMat);
   pBarrel.rotation.x = Math.PI / 2;
-  pBarrel.position.set(0, 0.01, -0.34);
-  const pCell = new THREE.Mesh(new THREE.BoxGeometry(0.125, 0.042, 0.24), makeGlowMat(WEAPONS.pulse.colorHex));
-  pCell.position.set(0, 0.02, -0.04);
-  const pSightBase = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.045, 0.08), chassisDark);
-  pSightBase.position.set(0, 0.09, 0.05);
-  const pSightGlow = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.012), makeGlowMat(WEAPONS.pulse.colorHex));
-  pSightGlow.position.set(0, 0.11, 0.03);
-  const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.16, 0.08), chassisDark);
+  pBarrel.position.set(0, 0.014, -0.37);
+  const pMuzzleBrake = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.032, 0.028, 0.07, 8)), chassisMat);
+  pMuzzleBrake.rotation.x = Math.PI / 2;
+  pMuzzleBrake.position.set(0, 0.014, -0.54);
+  const pCell = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.132, 0.036, 0.28)), coreGlowMat);
+  pCell.position.set(0, 0.022, -0.05);
+  const pTrimL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.014, 0.02, 0.42)), accentGlowMat);
+  pTrimL.position.set(-0.062, -0.026, -0.04);
+  const pTrimR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.014, 0.02, 0.42)), accentGlowMat);
+  pTrimR.position.set(0.062, -0.026, -0.04);
+  const pRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.048, 0.008, 6, 16)), coreGlowMat);
+  pRing.position.set(0, 0.014, -0.42);
+  // Tactical ACOG 2x Optical Scope mounted on top rail
+  const pScopeRail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.044, 0.022, 0.22)), chassisMat);
+  pScopeRail.position.set(0, 0.082, 0.01);
+  const pScopeMountF = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.034, 0.036, 0.026)), chassisMat);
+  pScopeMountF.position.set(0, 0.104, -0.045);
+  const pScopeMountR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.034, 0.036, 0.026)), chassisMat);
+  pScopeMountR.position.set(0, 0.104, 0.065);
+  const pScopeTube = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.027, 0.023, 0.21, 12)), chassisMat);
+  pScopeTube.rotation.x = Math.PI / 2;
+  pScopeTube.position.set(0, 0.128, 0.005);
+  const pScopeBell = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.035, 0.027, 0.055, 12)), barrelMat);
+  pScopeBell.rotation.x = Math.PI / 2;
+  pScopeBell.position.set(0, 0.128, -0.115);
+  const pScopeLens = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.008, 12)), scopeLensMat);
+  pScopeLens.rotation.x = Math.PI / 2;
+  pScopeLens.position.set(0, 0.128, 0.108);
+  const pScopeTurret = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.011, 0.011, 0.02, 8)), accentGlowMat);
+  pScopeTurret.position.set(0, 0.156, 0.005);
+  const pGrip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.066, 0.16, 0.082)), chassisMat);
   pGrip.position.set(0, -0.15, 0.14);
   pGrip.rotation.x = 0.25;
-  pulse.add(pBody, pLower, pBarrel, pCell, pSightBase, pSightGlow, pGrip);
+  pulse.add(
+    pBody,
+    pFore,
+    pLower,
+    pBarrel,
+    pMuzzleBrake,
+    pCell,
+    pTrimL,
+    pTrimR,
+    pRing,
+    pScopeRail,
+    pScopeMountF,
+    pScopeMountR,
+    pScopeTube,
+    pScopeBell,
+    pScopeLens,
+    pScopeTurret,
+    pGrip,
+  );
 
+  // --- 2. SCATTER BLASTER (twin-barrel shotgun + rugged holographic reflex optic) ---
   const scatter = new THREE.Group();
-  const sBody = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.42), whiteShell);
-  const sFrame = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.09, 0.36), chassisDark);
-  sFrame.position.set(0, -0.07, 0.02);
-  const sBarrelGeo = new THREE.CylinderGeometry(0.034, 0.036, 0.36, 8);
-  const sBarrelL = new THREE.Mesh(sBarrelGeo, brushedMetal);
+  const sBody = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.168, 0.162, 0.44)), shellMat);
+  const sShroud = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.154, 0.085, 0.26)), shellMat);
+  sShroud.position.set(0, 0.032, -0.26);
+  const sFrame = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.174, 0.085, 0.38)), chassisMat);
+  sFrame.position.set(0, -0.072, 0.02);
+  const sBarrelGeo = trackGeo(new THREE.CylinderGeometry(0.034, 0.036, 0.4, 10));
+  const sBarrelL = new THREE.Mesh(sBarrelGeo, barrelMat);
   sBarrelL.rotation.x = Math.PI / 2;
-  sBarrelL.position.set(-0.042, 0.02, -0.32);
-  const sBarrelR = new THREE.Mesh(sBarrelGeo, brushedMetal);
+  sBarrelL.position.set(-0.044, 0.024, -0.34);
+  const sBarrelR = new THREE.Mesh(sBarrelGeo, barrelMat);
   sBarrelR.rotation.x = Math.PI / 2;
-  sBarrelR.position.set(0.042, 0.02, -0.32);
-  const sDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.078, 0.12, 10), makeGlowMat(WEAPONS.scatter.colorHex));
-  sDrum.rotation.z = Math.PI / 2;
-  sDrum.position.set(0, -0.06, -0.12);
-  const sPump = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.07, 0.18), chassisDark);
-  sPump.position.set(0, -0.05, -0.26);
-  scatter.add(sBody, sFrame, sBarrelL, sBarrelR, sDrum, sPump);
+  sBarrelR.position.set(0.044, 0.024, -0.34);
+  const sDrumGroup = new THREE.Group();
+  sDrumGroup.position.set(0, -0.056, -0.12);
+  const sDrumCore = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.078, 0.078, 0.13, 12)), coreGlowMat);
+  sDrumCore.rotation.z = Math.PI / 2;
+  const sDrumBand = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.082, 0.011, 6, 12)), accentGlowMat);
+  sDrumBand.rotation.y = Math.PI / 2;
+  sDrumGroup.add(sDrumCore, sDrumBand);
+  const sPump = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.152, 0.068, 0.19)), chassisMat);
+  sPump.position.set(0, -0.054, -0.29);
+  const sVentL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.014, 0.026, 0.3)), accentGlowMat);
+  sVentL.position.set(-0.088, 0.024, -0.04);
+  const sVentR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.014, 0.026, 0.3)), accentGlowMat);
+  sVentR.position.set(0.088, 0.024, -0.04);
+  // Holographic reflex sight housing
+  const sSightBase = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.062, 0.022, 0.11)), chassisMat);
+  sSightBase.position.set(0, 0.092, -0.01);
+  const sSightArchL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.01, 0.05, 0.065)), chassisMat);
+  sSightArchL.position.set(-0.028, 0.124, -0.01);
+  const sSightArchR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.01, 0.05, 0.065)), chassisMat);
+  sSightArchR.position.set(0.028, 0.124, -0.01);
+  const sSightTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.066, 0.01, 0.065)), chassisMat);
+  sSightTop.position.set(0, 0.148, -0.01);
+  const sSightDot = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.006, 6, 6)), coreGlowMat);
+  sSightDot.position.set(0, 0.124, -0.01);
+  scatter.add(
+    sBody,
+    sShroud,
+    sFrame,
+    sBarrelL,
+    sBarrelR,
+    sDrumGroup,
+    sPump,
+    sVentL,
+    sVentR,
+    sSightBase,
+    sSightArchL,
+    sSightArchR,
+    sSightTop,
+    sSightDot,
+  );
   scatter.visible = false;
 
+  // --- 3. SOLAR RAIL (precision sniper rifle + 4x long-range scope + 3 animated charge coils) ---
   const rail = new THREE.Group();
-  const rBody = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.15, 0.52), chassisDark);
-  const rShroud = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.09, 0.38), whiteShell);
-  rShroud.position.set(0, 0.05, 0.02);
-  const rProngGeo = new THREE.BoxGeometry(0.04, 0.032, 0.52);
-  const rProngTop = new THREE.Mesh(rProngGeo, brushedMetal);
-  rProngTop.position.set(0, 0.055, -0.44);
-  const rProngBot = new THREE.Mesh(rProngGeo, brushedMetal);
-  rProngBot.position.set(0, -0.025, -0.44);
-  const rCore = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.56, 6), makeGlowMat(WEAPONS.rail.colorHex));
+  const rBody = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.106, 0.148, 0.52)), shellMat);
+  const rLower = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.096, 0.064, 0.46)), chassisMat);
+  rLower.position.set(0, -0.075, 0.02);
+  const rShroud = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.128, 0.082, 0.36)), shellMat);
+  rShroud.position.set(0, 0.052, 0.02);
+  const rProngGeo = trackGeo(new THREE.BoxGeometry(0.042, 0.032, 0.54));
+  const rProngTop = new THREE.Mesh(rProngGeo, barrelMat);
+  rProngTop.position.set(0, 0.058, -0.45);
+  const rProngBot = new THREE.Mesh(rProngGeo, barrelMat);
+  rProngBot.position.set(0, -0.026, -0.45);
+  const rCore = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 0.58, 8)), coreGlowMat);
   rCore.rotation.x = Math.PI / 2;
-  rCore.position.set(0, 0.015, -0.38);
-  const rScope = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.24, 10), chassisDark);
+  rCore.position.set(0, 0.016, -0.39);
+  // Long-range 4x Sniper Scope with dual mounts, elevation turret, and ocular lens
+  const rScope = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.036, 0.028, 0.3, 12)), chassisMat);
   rScope.rotation.x = Math.PI / 2;
-  rScope.position.set(0, 0.13, -0.02);
-  rail.add(rBody, rShroud, rProngTop, rProngBot, rCore, rScope);
+  rScope.position.set(0, 0.138, -0.02);
+  const rScopeRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.039, 0.008, 6, 14)), accentGlowMat);
+  rScopeRing.position.set(0, 0.138, -0.17);
+  const rScopeOcular = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.027, 0.027, 0.008, 12)), scopeLensMat);
+  rScopeOcular.rotation.x = Math.PI / 2;
+  rScopeOcular.position.set(0, 0.138, 0.132);
+  const rScopeTurret = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.013, 0.013, 0.024, 8)), barrelMat);
+  rScopeTurret.position.set(0, 0.174, -0.01);
+
+  const railCoils: THREE.Mesh[] = [];
+  const coilGeo = trackGeo(new THREE.TorusGeometry(0.052, 0.0085, 6, 16));
+  for (let i = 0; i < 3; i++) {
+    const coil = new THREE.Mesh(coilGeo, i === 1 ? coreGlowMat : accentGlowMat);
+    coil.position.set(0, 0.016, -0.26 - i * 0.15);
+    rail.add(coil);
+    railCoils.push(coil);
+  }
+  rail.add(rBody, rLower, rShroud, rProngTop, rProngBot, rCore, rScope, rScopeRing, rScopeOcular, rScopeTurret);
   rail.visible = false;
 
   root.add(pulse, scatter, rail);
 
-  const muzzleFlash = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.085, 0),
-    new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.92 }),
-  );
-  muzzleFlash.position.set(0, 0.02, -0.62);
+  // Realistic incandescent multi-fin muzzle flash starburst (warm white-gold gunpowder flash)
+  const flashParts: THREE.BufferGeometry[] = [
+    bakedPart(new THREE.ConeGeometry(0.038, 0.24, 5), 0, 0, -0.1, -Math.PI / 2),
+    bakedPart(new THREE.BoxGeometry(0.24, 0.028, 0.028), 0, 0, -0.02),
+    bakedPart(new THREE.BoxGeometry(0.028, 0.24, 0.028), 0, 0, -0.02),
+  ];
+  const muzzleFlashGeo = trackGeo(mergeBaked(flashParts));
+  const muzzleFlashMat = new THREE.MeshBasicMaterial({
+    color: 0xffdf8e,
+    transparent: true,
+    opacity: 0.94,
+    depthWrite: false,
+  });
+  const muzzleFlash = new THREE.Mesh(muzzleFlashGeo, muzzleFlashMat);
+  muzzleFlash.position.set(0, 0.018, -0.6);
   muzzleFlash.visible = false;
   root.add(muzzleFlash);
 
-  const muzzleLight = new THREE.PointLight(0x38bdf8, 0, 5.5);
-  muzzleLight.position.set(0, 0.04, -0.6);
+  const muzzleLight = new THREE.PointLight(0xffb84d, 0, 6.2);
+  muzzleLight.position.set(0, 0.04, -0.62);
   root.add(muzzleLight);
 
   const models: Record<WeaponId, THREE.Group> = { pulse, scatter, rail };
+  let activeWeapon: WeaponId = 'pulse';
+
+  const syncMuzzleTint = () => {
+    // Keep realistic warm-amber ballistic muzzle flash across all skins
+    muzzleLight.color.setHex(activeWeapon === 'rail' ? 0xffe49e : 0xffb347);
+    muzzleFlashMat.color.setHex(activeWeapon === 'rail' ? 0xfff3c4 : 0xffd27d);
+  };
+  syncMuzzleTint();
 
   return {
     root,
@@ -370,16 +508,40 @@ export function createWeaponViewmodels(): WeaponViewmodelRig {
     muzzleFlash,
     muzzleLight,
     setActiveWeapon: (weapon: WeaponId) => {
+      activeWeapon = weapon;
       pulse.visible = weapon === 'pulse';
       scatter.visible = weapon === 'scatter';
       rail.visible = weapon === 'rail';
-      muzzleLight.color.setHex(WEAPONS[weapon].colorHex);
-      (muzzleFlash.material as THREE.MeshBasicMaterial).color.setHex(WEAPONS[weapon].colorHex);
+      syncMuzzleTint();
+    },
+    setSkin: (skin: WeaponSkinId) => {
+      skinCtrl.applySkin(skin);
+      syncMuzzleTint();
+    },
+    getSkin: () => skinCtrl.getSkin(),
+    updateAnimation: (elapsedSec: number, dt: number, recoilAmount: number) => {
+      skinCtrl.update(elapsedSec, dt, recoilAmount);
+
+      // Animate per-weapon kinetic energy components
+      const kickSpin = 1 + recoilAmount * 14;
+      pRing.rotation.z += dt * 2.2 * kickSpin;
+
+      sDrumGroup.rotation.x += dt * 1.85 * kickSpin;
+
+      for (let i = 0; i < railCoils.length; i++) {
+        const coil = railCoils[i];
+        coil.rotation.z += dt * (i % 2 === 0 ? 1.8 : -2.2) * kickSpin;
+        const pulseScale = 1 + Math.sin(elapsedSec * 4.2 - i * 1.1) * 0.08 + recoilAmount * 0.45;
+        coil.scale.set(pulseScale, pulseScale, 1);
+      }
     },
     dispose: () => {
-      chassisDark.dispose();
-      whiteShell.dispose();
-      brushedMetal.dispose();
+      for (const g of ownedGeometries) {
+        g.dispose();
+      }
+      scopeLensMat.dispose();
+      muzzleFlashMat.dispose();
+      skinCtrl.dispose();
     },
   };
 }

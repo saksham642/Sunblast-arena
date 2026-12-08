@@ -41,18 +41,77 @@ export interface MultiplayerCallbacks {
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
   private callbacks: MultiplayerCallbacks;
-  private joinParams: { roomId: string; name: string; mode: GameMode; preferredTeam?: TeamId } | null = null;
+  private joinParams: {
+    roomId: string;
+    name: string;
+    mode: GameMode;
+    matchDurationSec?: number;
+    preferredTeam?: TeamId;
+  } | null = null;
   private reconnectTimer: number | null = null;
+  private reconnectAttempts = 0;
   private closedByUser = false;
 
   constructor(callbacks: MultiplayerCallbacks) {
     this.callbacks = callbacks;
   }
 
-  connect(roomId: string, name: string, mode: GameMode, preferredTeam?: TeamId): void {
+  connect(
+    roomId: string,
+    name: string,
+    mode: GameMode,
+    matchDurationSec?: number,
+    preferredTeam?: TeamId,
+  ): void {
     this.closedByUser = false;
-    this.joinParams = { roomId, name, mode, preferredTeam };
+    this.reconnectAttempts = 0;
+    this.joinParams = { roomId, name, mode, matchDurationSec, preferredTeam };
     this.openSocket();
+  }
+
+  private closeSocketQuietly(socket: WebSocket | null): void {
+    if (!socket) return;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    if (socket.readyState === WebSocket.CONNECTING) {
+      // Avoid Chrome "WebSocket is closed before the connection is established" error
+      socket.onopen = () => {
+        try {
+          socket.close();
+        } catch {
+          // ignore
+        }
+      };
+      return;
+    }
+    socket.onopen = null;
+    if (socket.readyState === WebSocket.OPEN) {
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private buildWsUrl(): string {
+    const url = new URL('/ws', window.location.href);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    return url.toString();
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closedByUser || !this.joinParams) return;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+    }
+    const delayMs = Math.min(5000, 1200 + this.reconnectAttempts * 800);
+    this.reconnectAttempts += 1;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      this.openSocket();
+    }, delayMs);
   }
 
   private openSocket(): void {
@@ -63,29 +122,33 @@ export class MultiplayerClient {
     }
 
     if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        // ignore
-      }
+      this.closeSocketQuietly(this.ws);
       this.ws = null;
     }
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${protocol}//${window.location.host}/ws`;
-    this.callbacks.onConnectionChange('connecting');
+    const url = this.buildWsUrl();
+    this.callbacks.onConnectionChange(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
 
-    const socket = new WebSocket(url);
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(url);
+    } catch {
+      this.callbacks.onConnectionChange('reconnecting');
+      this.scheduleReconnect();
+      return;
+    }
     this.ws = socket;
 
     socket.onopen = () => {
       if (this.ws !== socket || !this.joinParams) return;
+      this.reconnectAttempts = 0;
       this.callbacks.onConnectionChange('connected');
       this.send({
         type: 'join',
         roomId: this.joinParams.roomId,
         name: this.joinParams.name,
         mode: this.joinParams.mode,
+        matchDurationSec: this.joinParams.matchDurationSec,
         preferredTeam: this.joinParams.preferredTeam,
       });
     };
@@ -132,10 +195,9 @@ export class MultiplayerClient {
 
     socket.onclose = () => {
       if (this.ws !== socket || this.closedByUser) return;
+      this.ws = null;
       this.callbacks.onConnectionChange('reconnecting');
-      this.reconnectTimer = window.setTimeout(() => {
-        this.openSocket();
-      }, 1500);
+      this.scheduleReconnect();
     };
 
     socket.onerror = () => {
@@ -167,7 +229,11 @@ export class MultiplayerClient {
 
   private send(msg: ClientMessage): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg));
+      try {
+        this.ws.send(JSON.stringify(msg));
+      } catch {
+        // ignore transient send errors
+      }
     }
   }
 
@@ -178,11 +244,7 @@ export class MultiplayerClient {
       this.reconnectTimer = null;
     }
     if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        // ignore
-      }
+      this.closeSocketQuietly(this.ws);
       this.ws = null;
     }
   }

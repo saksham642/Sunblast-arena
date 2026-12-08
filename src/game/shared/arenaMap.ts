@@ -144,6 +144,15 @@ export const SPAWN_POINTS: SpawnPoint[] = [
   { x: 29.5, y: 0, z: 15.5, yaw: Math.atan2(29.5, 15.5), teamBias: 'reef' },
   { x: -29.5, y: 0, z: 15.5, yaw: Math.atan2(-29.5, 15.5), teamBias: 'sun' },
   { x: 29.5, y: 0, z: -15.5, yaw: Math.atan2(29.5, -15.5), teamBias: 'reef' },
+  // Extended Solo Master 30-player courtyard & outer-corner spawn lanes (all clear of boxes & pads)
+  { x: -10.2, y: 0, z: -15.5, yaw: Math.atan2(-10.2, -15.5), teamBias: 'sun' },
+  { x: 10.2, y: 0, z: 15.5, yaw: Math.atan2(10.2, 15.5), teamBias: 'reef' },
+  { x: -10.2, y: 0, z: 15.5, yaw: Math.atan2(-10.2, 15.5), teamBias: 'sun' },
+  { x: 10.2, y: 0, z: -15.5, yaw: Math.atan2(10.2, -15.5), teamBias: 'reef' },
+  { x: -29.5, y: 0, z: -28.0, yaw: Math.atan2(-29.5, -28.0), teamBias: 'sun' },
+  { x: 29.5, y: 0, z: 28.0, yaw: Math.atan2(29.5, 28.0), teamBias: 'reef' },
+  { x: -29.5, y: 0, z: 28.0, yaw: Math.atan2(-29.5, 28.0), teamBias: 'sun' },
+  { x: 29.5, y: 0, z: -28.0, yaw: Math.atan2(29.5, -28.0), teamBias: 'reef' },
 ];
 
 export function computeYawToward(fromX: number, fromZ: number, toX: number, toZ: number): number {

@@ -16,16 +16,35 @@ import {
   applyCombatDamage,
   canDamageTarget,
   checkMatchWinner,
+  clampSoloDuration,
   createInitialWeaponState,
-  MATCH_TARGET_TAGS_FFA,
+  MATCH_TARGET_TAGS_TEAMS,
+  MAX_PLAYERS_SOLO_MASTER,
   raycastCombatantHit,
+  SOLO_MAX_DURATION_SEC,
+  SOLO_MIN_DURATION_SEC,
   startReload,
   stepWeaponState,
   switchWeapon,
+  TARGET_ROSTER_SIZE_TEAMS,
   tryConsumeShot,
   WEAPONS,
 } from './combatRules';
 import { createBotBrain, stepBotActor } from './botAi';
+import {
+  computeEffectivePixelRatio,
+  detectRecommendedQuality,
+  evaluateAdaptiveStep,
+  evaluateDynamicResolution,
+  QUALITY_CONFIGS,
+} from './qualitySettings';
+import {
+  cycleWeaponSkin,
+  DEFAULT_WEAPON_SKIN,
+  isWeaponSkinId,
+  WEAPON_SKIN_ORDER,
+  WEAPON_SKINS,
+} from './weaponSkins';
 import type { CombatantSnapshot } from './types';
 
 test('all spawn points are unobstructed and have clear forward sightlines', () => {
@@ -132,7 +151,13 @@ test('team friendly fire is disabled while FFA allows hitting everyone else', ()
   assert.equal(canDamageTarget('ffa', 'p1', 'solo', 'p1', 'solo'), false);
 });
 
-test('match winner triggers at target tags or time expiration', () => {
+test('match winner triggers on Solo Master timer (most kills wins) and Team Clash 60-kill milestone', () => {
+  assert.equal(MAX_PLAYERS_SOLO_MASTER, 30);
+  assert.equal(SPAWN_POINTS.length, 16);
+  assert.equal(clampSoloDuration(90), SOLO_MIN_DURATION_SEC);
+  assert.equal(clampSoloDuration(420), SOLO_MAX_DURATION_SEC);
+  assert.equal(clampSoloDuration(240), 240);
+
   const sample: CombatantSnapshot[] = [
     {
       id: 'a',
@@ -153,17 +178,61 @@ test('match winner triggers at target tags or time expiration', () => {
       shield: 50,
       maxShield: 50,
       weapon: 'pulse',
-      tags: MATCH_TARGET_TAGS_FFA,
-      taggedByCount: 2,
+      tags: 18,
+      taggedByCount: 4,
       streak: 4,
       bestStreak: 6,
       alive: true,
       respawnTimer: 0,
     },
+    {
+      id: 'b',
+      name: 'Orion',
+      isBot: true,
+      team: 'solo',
+      color: '#38bdf8',
+      x: 5,
+      y: 0,
+      z: 5,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: 0,
+      pitch: 0,
+      hp: 100,
+      maxHp: 100,
+      shield: 40,
+      maxShield: 40,
+      weapon: 'rail',
+      tags: 24,
+      taggedByCount: 5,
+      streak: 2,
+      bestStreak: 7,
+      alive: true,
+      respawnTimer: 0,
+    },
   ];
-  const win = checkMatchWinner('ffa', sample, 0, 0, 90);
+  // Solo Master does not stop early at 15+ kills while timer is still running
+  assert.equal(checkMatchWinner('ffa', sample, 0, 0, 90).finished, false);
+  // When timer hits 0, player with the most kills wins
+  const win = checkMatchWinner('ffa', sample, 0, 0, 0);
   assert.equal(win.finished, true);
-  assert.equal(win.winnerName, 'Nova');
+  assert.equal(win.winnerName, 'Orion');
+
+  // Team Clash (Red vs Blue) is 4v4 (8 combatants) and first team to 60 kills wins
+  assert.equal(TARGET_ROSTER_SIZE_TEAMS, 8);
+  assert.equal(MATCH_TARGET_TAGS_TEAMS, 60);
+  assert.equal(checkMatchWinner('teams', [], 59, 58, 120).finished, false);
+
+  const redWin = checkMatchWinner('teams', [], 60, 52, 120);
+  assert.equal(redWin.finished, true);
+  assert.equal(redWin.winnerName, 'Red Team');
+  assert.equal(redWin.winnerTeam, 'sun');
+
+  const blueWin = checkMatchWinner('teams', [], 48, 60, 120);
+  assert.equal(blueWin.finished, true);
+  assert.equal(blueWin.winnerName, 'Blue Team');
+  assert.equal(blueWin.winnerTeam, 'reef');
 });
 
 test('bot archetypes exhibit distinct tactical behaviors (brawler closes, ranger kites & telegraphs)', () => {
@@ -215,12 +284,25 @@ test('bot archetypes exhibit distinct tactical behaviors (brawler closes, ranger
   assert.ok(ranger.telegraphing && ranger.telegraphing.progress > 0, 'Ranger should expose active telegraph state');
 });
 
-import {
-  computeEffectivePixelRatio,
-  detectRecommendedQuality,
-  evaluateAdaptiveStep,
-  QUALITY_CONFIGS,
-} from './qualitySettings';
+test('weapon skins catalog has 6 animated skins and cycles cleanly', () => {
+  assert.equal(WEAPON_SKIN_ORDER.length, 6);
+  assert.equal(isWeaponSkinId(DEFAULT_WEAPON_SKIN), true);
+  assert.equal(isWeaponSkinId('invalid-skin'), false);
+
+  for (const id of WEAPON_SKIN_ORDER) {
+    const spec = WEAPON_SKINS[id];
+    assert.ok(spec.name.length > 0);
+    assert.ok(Math.abs(spec.scrollU) + Math.abs(spec.scrollV) > 0, `${id} must animate UV flow`);
+    assert.ok(spec.emissivePulseAmp > 0, `${id} must pulse emissive glow`);
+  }
+
+  let cur = WEAPON_SKIN_ORDER[0];
+  for (let i = 0; i < WEAPON_SKIN_ORDER.length; i++) {
+    cur = cycleWeaponSkin(cur, 1);
+  }
+  assert.equal(cur, WEAPON_SKIN_ORDER[0]);
+  assert.equal(cycleWeaponSkin(WEAPON_SKIN_ORDER[0], -1), WEAPON_SKIN_ORDER[WEAPON_SKIN_ORDER.length - 1]);
+});
 
 test('hardware probe defaults integrated laptops and low-core devices to low tier', () => {
   assert.equal(
@@ -254,12 +336,17 @@ test('hardware probe defaults integrated laptops and low-core devices to low tie
 });
 
 test('adaptive FPS governor steps down tier on sustained slow frames and clamps pixel ratio', () => {
-  assert.equal(evaluateAdaptiveStep('high', 35, 2.5), 'medium');
-  assert.equal(evaluateAdaptiveStep('medium', 35, 2.5), 'low');
+  assert.equal(evaluateAdaptiveStep('high', 35, 2.0), 'medium');
+  assert.equal(evaluateAdaptiveStep('medium', 35, 2.0), 'low');
   assert.equal(evaluateAdaptiveStep('high', 35, 1.0), 'high'); // not sustained long enough
   assert.equal(evaluateAdaptiveStep('high', 16, 4.0), 'high'); // 60 FPS stays high
 
-  assert.equal(computeEffectivePixelRatio(2, QUALITY_CONFIGS.low, false), 0.85);
-  assert.equal(computeEffectivePixelRatio(2, QUALITY_CONFIGS.medium, false), 1.25);
+  assert.equal(computeEffectivePixelRatio(2, QUALITY_CONFIGS.low, false), 0.72);
+  assert.equal(computeEffectivePixelRatio(2, QUALITY_CONFIGS.medium, false), 0.9);
   assert.equal(computeEffectivePixelRatio(2, QUALITY_CONFIGS.high, true), 1);
+
+  // Dynamic Resolution Scaling drops scale under load and recovers when fast
+  assert.equal(evaluateDynamicResolution(0.72, 28, 0.55, 0.72), 0.66);
+  assert.equal(evaluateDynamicResolution(0.55, 32, 0.55, 0.72), 0.55);
+  assert.equal(evaluateDynamicResolution(0.6, 12, 0.55, 0.72), 0.63);
 });

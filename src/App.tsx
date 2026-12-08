@@ -2,17 +2,32 @@ import { useEffect, useRef, useState } from 'react';
 import { ArenaEngine, type HudSnapshot } from './game/arenaEngine';
 import type { GameMode, GamePhase, WeaponId } from './game/shared/types';
 import type { QualityPreset } from './game/shared/qualitySettings';
+import {
+  DEFAULT_WEAPON_SKIN,
+  isWeaponSkinId,
+  type WeaponSkinId,
+} from './game/shared/weaponSkins';
+import { clampSoloDuration, SOLO_DEFAULT_DURATION_SEC } from './game/shared/combatRules';
 import { TitleOverlay } from './components/TitleOverlay';
 import { ArenaHud } from './components/ArenaHud';
 import { StatusModal } from './components/StatusModal';
 
-function getInitialQueryParams(): { roomId: string; autostart: boolean; mode: GameMode } {
+function getInitialQueryParams(): { roomId: string; autostart: boolean; mode: GameMode; durationSec: number } {
   const params = new URLSearchParams(window.location.search);
   const rawRoom = params.get('room') || 'SUN-01';
   const roomId = rawRoom.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || 'SUN-01';
   const autostart = params.get('autostart') === '1';
   const mode: GameMode = params.get('mode') === 'teams' ? 'teams' : 'ffa';
-  return { roomId, autostart, mode };
+  const rawTime = Number(params.get('time'));
+  let savedTime = SOLO_DEFAULT_DURATION_SEC;
+  try {
+    const stored = Number(localStorage.getItem('sunblast_solo_duration'));
+    if (Number.isFinite(stored) && stored > 0) savedTime = clampSoloDuration(stored);
+  } catch {
+    // ignore storage errors
+  }
+  const durationSec = Number.isFinite(rawTime) && rawTime > 0 ? clampSoloDuration(rawTime) : savedTime;
+  return { roomId, autostart, mode, durationSec };
 }
 
 function getSavedQuality(): QualityPreset {
@@ -27,9 +42,20 @@ function getSavedQuality(): QualityPreset {
   return 'auto';
 }
 
+function getSavedSkin(): WeaponSkinId {
+  try {
+    const saved = localStorage.getItem('sunblast_skin');
+    if (isWeaponSkinId(saved)) return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_WEAPON_SKIN;
+}
+
 export default function App() {
   const initial = useRef(getInitialQueryParams());
   const initialQuality = useRef(getSavedQuality());
+  const initialSkin = useRef(getSavedSkin());
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<ArenaEngine | null>(null);
 
@@ -42,7 +68,9 @@ export default function App() {
   });
   const [roomId, setRoomId] = useState<string>(initial.current.roomId);
   const [mode, setMode] = useState<GameMode>(initial.current.mode);
+  const [matchDurationSec, setMatchDurationSec] = useState<number>(initial.current.durationSec);
   const [qualityPreset, setQualityPreset] = useState<QualityPreset>(initialQuality.current);
+  const [weaponSkin, setWeaponSkin] = useState<WeaponSkinId>(initialSkin.current);
   const [phase, setPhase] = useState<GamePhase>('title');
   const [muted, setMuted] = useState<boolean>(false);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
@@ -56,8 +84,17 @@ export default function App() {
     const engine = new ArenaEngine(
       mount,
       initialQuality.current,
+      initialSkin.current,
       (snapshot) => setHud(snapshot),
       (nextPhase) => setPhase(nextPhase),
+      (nextSkin) => {
+        setWeaponSkin(nextSkin);
+        try {
+          localStorage.setItem('sunblast_skin', nextSkin);
+        } catch {
+          // ignore storage errors
+        }
+      },
     );
     engineRef.current = engine;
 
@@ -66,6 +103,7 @@ export default function App() {
         roomId: initial.current.roomId,
         playerName: localStorage.getItem('sunblast_name') || 'Blaster',
         mode: initial.current.mode,
+        matchDurationSec: initial.current.durationSec,
       });
     }
 
@@ -87,7 +125,18 @@ export default function App() {
       roomId: cleanRoom,
       playerName: cleanName,
       mode,
+      matchDurationSec,
     });
+  };
+
+  const handleDurationChange = (sec: number) => {
+    const clamped = clampSoloDuration(sec);
+    setMatchDurationSec(clamped);
+    try {
+      localStorage.setItem('sunblast_solo_duration', String(clamped));
+    } catch {
+      // ignore storage errors
+    }
   };
 
   const handleQualityChange = (next: QualityPreset) => {
@@ -98,6 +147,20 @@ export default function App() {
       // ignore storage errors
     }
     engineRef.current?.setQualityPreset(next);
+  };
+
+  const handleSkinChange = (next: WeaponSkinId) => {
+    setWeaponSkin(next);
+    try {
+      localStorage.setItem('sunblast_skin', next);
+    } catch {
+      // ignore storage errors
+    }
+    engineRef.current?.setWeaponSkin(next, phase === 'playing');
+  };
+
+  const handleCycleSkin = () => {
+    engineRef.current?.cycleSkin();
   };
 
   const handleToggleMute = () => {
@@ -118,6 +181,10 @@ export default function App() {
 
   const handleReload = () => {
     engineRef.current?.triggerReload();
+  };
+
+  const handleToggleScope = () => {
+    engineRef.current?.toggleScope();
   };
 
   const handleRematch = () => {
@@ -144,12 +211,16 @@ export default function App() {
           playerName={playerName}
           roomId={roomId}
           mode={mode}
+          matchDurationSec={matchDurationSec}
           qualityPreset={qualityPreset}
           activeQualityTier={activeTier}
+          weaponSkin={weaponSkin}
           onPlayerNameChange={setPlayerName}
           onRoomIdChange={setRoomId}
           onModeChange={setMode}
+          onMatchDurationChange={handleDurationChange}
           onQualityChange={handleQualityChange}
+          onSkinChange={handleSkinChange}
           onStart={handleStart}
         />
       )}
@@ -161,6 +232,8 @@ export default function App() {
           onToggleMute={handleToggleMute}
           onTogglePause={handleTogglePause}
           onSelectWeapon={handleSelectWeapon}
+          onCycleSkin={handleCycleSkin}
+          onToggleScope={handleToggleScope}
           onReload={handleReload}
         />
       )}
@@ -172,7 +245,9 @@ export default function App() {
           roomId={hud?.roomId ?? roomId}
           qualityPreset={qualityPreset}
           activeQualityTier={activeTier}
+          weaponSkin={weaponSkin}
           onQualityChange={handleQualityChange}
+          onSkinChange={handleSkinChange}
           onResume={handleTogglePause}
           onRematch={handleRematch}
           onReturnTitle={handleReturnTitle}

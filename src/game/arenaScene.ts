@@ -77,23 +77,26 @@ function createLightweightSkyDome(): { mesh: THREE.Mesh; texture: THREE.CanvasTe
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
 
-  const geo = new THREE.SphereGeometry(440, 16, 12);
+  const geo = new THREE.SphereGeometry(315, 14, 10);
   const mat = new THREE.MeshBasicMaterial({
     map: texture,
     side: THREE.BackSide,
     depthWrite: false,
+    depthTest: true,
     fog: false,
   });
   const mesh = new THREE.Mesh(geo, mat);
+  // Render sky dome AFTER opaque floor/walls/cliffs so GPU Early-Z skips ~70% of sky pixels
+  mesh.renderOrder = 999;
   return { mesh, texture };
 }
 
 /**
  * Constructs the sunlit coastal-canyon Sunblast Arena optimized for low-end laptops & mobile:
- * - Ultra-fast procedural sky dome (replaces expensive Sky.js scattering shader)
+ * - Early-Z procedural coastal sky dome (zero atmospheric shader overhead, skips occluded pixels)
+ * - Fast MeshLambertMaterial on matte world surfaces (~3x cheaper per pixel than PBR Standard)
  * - Static arena boxes, caps, pilasters, ramps, rails, and pylons merged by material (~160 draw calls -> 7!)
- * - InstancedMesh coastal sandstone canyon cliffs & cypress groves
- * - Runtime quality switching for shadows & bumpMaps
+ * - Zero-overdraw ocean ring & InstancedMesh canyon cliffs/cypress groves
  */
 export function buildArenaWorld(
   scene: THREE.Scene,
@@ -109,23 +112,24 @@ export function buildArenaWorld(
   disposables.push(skyDome.texture, skyDome.mesh.geometry, skyDome.mesh.material as THREE.Material);
 
   // Subtle glowing sun disc in sky (zero fragment shader cost!)
-  const sunDiscMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc, fog: false });
-  const sunDisc = new THREE.Mesh(new THREE.CircleGeometry(18, 16), sunDiscMat);
-  sunDisc.position.set(165, 130, -210);
+  const sunDiscMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc, fog: false, depthWrite: false });
+  const sunDisc = new THREE.Mesh(new THREE.CircleGeometry(14, 14), sunDiscMat);
+  sunDisc.position.set(130, 102, -165);
   sunDisc.lookAt(0, 0, 0);
+  sunDisc.renderOrder = 998;
   scene.add(sunDisc);
   disposables.push(sunDisc.geometry, sunDiscMat);
 
   const horizonColor = new THREE.Color(0xaed2e8);
   scene.background = horizonColor;
-  scene.fog = new THREE.FogExp2(0xaed2e8, 0.0046);
+  scene.fog = new THREE.FogExp2(0xaed2e8, 0.0048);
 
-  // 2. Warm/Cool 3-Point Outdoor Lighting Rig (1 directional key light)
-  const hemiLight = new THREE.HemisphereLight(0x88ccf2, 0xad8158, 0.86);
+  // 2. Warm/Cool Outdoor Lighting Rig (1 directional key light)
+  const hemiLight = new THREE.HemisphereLight(0x88ccf2, 0xad8158, 0.78);
   hemiLight.position.set(0, 60, 0);
   scene.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight(0xffe8c2, 1.52);
+  const sunLight = new THREE.DirectionalLight(0xffe8c2, 1.32);
   sunLight.position.set(50, 62, -48);
   sunLight.castShadow = !isSoftwareGl && initialQuality.shadows;
   sunLight.shadow.mapSize.set(initialQuality.shadowMapSize, initialQuality.shadowMapSize);
@@ -140,50 +144,38 @@ export function buildArenaWorld(
   sunLight.shadow.normalBias = 0.02;
   scene.add(sunLight);
 
-  // 3. Shared PBR Materials
-  const courtMat = new THREE.MeshStandardMaterial({
+  // 3. Shared Fast Materials (Lambert for matte architecture/terrain = ~3x faster GPU shading; PBR brass for hero Spire)
+  const courtMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
     map: textures.courtColor,
     bumpMap: initialQuality.bumpMaps ? textures.courtBump : null,
     bumpScale: 0.04,
-    roughness: 0.84,
-    metalness: 0.04,
   });
 
-  const sandstoneMat = new THREE.MeshStandardMaterial({
+  const sandstoneMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
     map: textures.sandstoneColor,
     bumpMap: initialQuality.bumpMaps ? textures.sandstoneBump : null,
     bumpScale: 0.08,
-    roughness: 0.84,
-    metalness: 0.03,
   });
 
-  const cliffMat = new THREE.MeshStandardMaterial({
+  const cliffMat = new THREE.MeshLambertMaterial({
     color: 0xc98b5b,
     bumpMap: initialQuality.bumpMaps ? textures.sandstoneBump : null,
     bumpScale: 0.12,
-    roughness: 0.9,
-    metalness: 0.02,
   });
 
-  const slateMat = new THREE.MeshStandardMaterial({
+  const slateMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
     map: textures.metalTrimColor,
-    roughness: 0.45,
-    metalness: 0.48,
   });
 
-  const sunAccentMat = new THREE.MeshStandardMaterial({
+  const sunAccentMat = new THREE.MeshLambertMaterial({
     color: 0xf59e0b,
-    roughness: 0.35,
-    metalness: 0.3,
   });
 
-  const reefAccentMat = new THREE.MeshStandardMaterial({
+  const reefAccentMat = new THREE.MeshLambertMaterial({
     color: 0x06b6d4,
-    roughness: 0.35,
-    metalness: 0.3,
   });
 
   const brassMat = new THREE.MeshStandardMaterial({
@@ -192,10 +184,8 @@ export function buildArenaWorld(
     metalness: 0.78,
   });
 
-  const darkTrimMat = new THREE.MeshStandardMaterial({
+  const darkTrimMat = new THREE.MeshLambertMaterial({
     color: 0x1e293b,
-    roughness: 0.42,
-    metalness: 0.52,
   });
 
   const floodLightMat = new THREE.MeshBasicMaterial({ color: 0xfff8ea });
@@ -221,7 +211,7 @@ export function buildArenaWorld(
     floodLightMat,
   );
 
-  // 4. Playable Arena Floor + Extended Coastal Mesa Terrain & Ocean Horizon
+  // 4. Playable Arena Floor + Non-Overlapping Coastal Mesa Apron & Ocean Ring (zero under-floor overdraw!)
   const playableFloor = new THREE.Mesh(
     new THREE.PlaneGeometry(ARENA_HALF_SIZE * 2, ARENA_HALF_SIZE * 2),
     courtMat,
@@ -234,7 +224,7 @@ export function buildArenaWorld(
   buildCourtMarkings(scene, disposables);
 
   const outerApron = new THREE.Mesh(
-    new THREE.RingGeometry(ARENA_HALF_SIZE * 1.15, 165, 28),
+    new THREE.RingGeometry(ARENA_HALF_SIZE * 1.12, 130, 24),
     cliffMat,
   );
   outerApron.rotation.x = -Math.PI / 2;
@@ -242,12 +232,10 @@ export function buildArenaWorld(
   scene.add(outerApron);
   disposables.push(outerApron.geometry);
 
-  const oceanMat = new THREE.MeshStandardMaterial({
+  const oceanMat = new THREE.MeshLambertMaterial({
     color: 0x1e9ab5,
-    roughness: 0.22,
-    metalness: 0.2,
   });
-  const oceanPlane = new THREE.Mesh(new THREE.CircleGeometry(430, 32), oceanMat);
+  const oceanPlane = new THREE.Mesh(new THREE.RingGeometry(126, 310, 24), oceanMat);
   oceanPlane.rotation.x = -Math.PI / 2;
   oceanPlane.position.y = -2.4;
   scene.add(oceanPlane);
@@ -474,9 +462,9 @@ export function buildArenaWorld(
     overcharge: new THREE.IcosahedronGeometry(0.44, 0),
   };
   const orbMats = {
-    health: new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x22c55e, emissiveIntensity: 0.85, roughness: 0.2 }),
-    shield: new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x38bdf8, emissiveIntensity: 0.85, roughness: 0.2 }),
-    overcharge: new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xfacc15, emissiveIntensity: 0.85, roughness: 0.2 }),
+    health: new THREE.MeshLambertMaterial({ color: 0x22c55e, emissive: 0x22c55e, emissiveIntensity: 0.85 }),
+    shield: new THREE.MeshLambertMaterial({ color: 0x38bdf8, emissive: 0x38bdf8, emissiveIntensity: 0.85 }),
+    overcharge: new THREE.MeshLambertMaterial({ color: 0xfacc15, emissive: 0xfacc15, emissiveIntensity: 0.85 }),
   };
   disposables.push(
     shadowGeo,
@@ -671,8 +659,8 @@ function buildInstancedCanyonScenery(
   scene.add(rockInst);
 
   const treeCount = 34;
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4f3a, roughness: 0.92 });
-  const foliageMat = new THREE.MeshStandardMaterial({ color: 0x3b7a57, roughness: 0.78 });
+  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6b4f3a });
+  const foliageMat = new THREE.MeshLambertMaterial({ color: 0x3b7a57 });
   const trunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 2.8, 6);
   const crownGeo = new THREE.ConeGeometry(1.45, 5.8, 7);
   const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);

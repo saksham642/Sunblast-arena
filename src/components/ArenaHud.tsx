@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { HudSnapshot } from '../game/arenaEngine';
 import { ARENA_BOXES, ARENA_HALF_SIZE } from '../game/shared/arenaMap';
 import { WEAPON_ORDER, WEAPONS } from '../game/shared/combatRules';
+import { WEAPON_SKINS } from '../game/shared/weaponSkins';
 import type { WeaponId } from '../game/shared/types';
 
 interface ArenaHudProps {
@@ -10,6 +11,8 @@ interface ArenaHudProps {
   onToggleMute: () => void;
   onTogglePause: () => void;
   onSelectWeapon: (w: WeaponId) => void;
+  onCycleSkin: () => void;
+  onToggleScope: () => void;
   onReload: () => void;
 }
 
@@ -60,6 +63,8 @@ export const ArenaHud: React.FC<ArenaHudProps> = ({
   onToggleMute,
   onTogglePause,
   onSelectWeapon,
+  onCycleSkin,
+  onToggleScope,
   onReload,
 }) => {
   const [ghostHp, setGhostHp] = useState(hud.hp);
@@ -77,7 +82,7 @@ export const ArenaHud: React.FC<ArenaHudProps> = ({
 
   const handleCopyInvite = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
-    const url = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(hud.roomId)}`;
+    const url = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(hud.roomId)}&mode=${hud.mode}`;
     navigator.clipboard?.writeText(url).catch(() => {});
     setCopiedRoom(true);
     window.setTimeout(() => setCopiedRoom(false), 1800);
@@ -106,119 +111,344 @@ export const ArenaHud: React.FC<ArenaHudProps> = ({
         />
       )}
 
-      {/* Exact Center Crosshair & Hitmarker */}
-      {hud.alive && (
+      {/* Full-Screen Optical Scope Lens Overlay (2x Pulse Carbine ACOG / 4x Solar Rail Sniper) */}
+      {hud.alive && hud.scoped && (hud.weapon === 'pulse' || hud.weapon === 'rail') && (
         <div
-          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+          className="fixed inset-0 pointer-events-none flex items-center justify-center"
           aria-hidden="true"
         >
-          <svg viewBox="0 0 48 48" className="w-11 h-11">
-            {/* Outer weapon spread reticle */}
-            {hud.weapon === 'scatter' ? (
-              <circle
-                cx="24"
-                cy="24"
-                r="13"
-                fill="none"
-                stroke="#ffffff"
-                strokeWidth="2"
-                strokeOpacity="0.88"
-              />
-            ) : (
-              <>
-                <line x1="24" y1="9" x2="24" y2="17" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" />
-                <line x1="24" y1="31" x2="24" y2="39" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" />
-                <line x1="9" y1="24" x2="17" y2="24" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" />
-                <line x1="31" y1="24" x2="39" y2="24" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" />
-              </>
-            )}
-            <circle cx="24" cy="24" r="2.2" fill={activeSpec.color} />
+          {/* Matte black optical housing vignette */}
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                hud.weapon === 'rail'
+                  ? 'radial-gradient(circle at center, rgba(16, 40, 52, 0.05) 0%, rgba(12, 32, 42, 0.08) 32%, rgba(4, 7, 12, 0.94) 41%, rgba(2, 4, 8, 0.99) 55%)'
+                  : 'radial-gradient(circle at center, rgba(14, 38, 46, 0.04) 0%, rgba(12, 32, 40, 0.09) 38%, rgba(5, 9, 15, 0.88) 49%, rgba(3, 6, 10, 0.96) 66%)',
+            }}
+          />
+          {/* Crisp Mil-Dot Tactical Scope Reticle */}
+          <svg
+            viewBox="0 0 600 600"
+            className="relative w-[min(86vmin,760px)] h-[min(86vmin,760px)]"
+          >
+            {/* Outer optical tube bezel */}
+            <circle
+              cx="300"
+              cy="300"
+              r={hud.weapon === 'rail' ? 242 : 262}
+              fill="none"
+              stroke="#0a0f18"
+              strokeWidth="12"
+            />
+            <circle
+              cx="300"
+              cy="300"
+              r={hud.weapon === 'rail' ? 236 : 256}
+              fill="none"
+              stroke="rgba(148, 163, 184, 0.25)"
+              strokeWidth="1.5"
+            />
 
-            {/* Reload radial progress arc */}
-            {hud.reloading && (
-              <circle
-                cx="24"
-                cy="24"
-                r="18"
-                fill="none"
-                stroke="#facc15"
-                strokeWidth="3"
-                strokeDasharray={`${Math.round(hud.reloadRatio * 113)} 113`}
-                transform="rotate(-90 24 24)"
-              />
+            {/* Outer thick stadia posts */}
+            <line x1="40" y1="300" x2="215" y2="300" stroke="#090d14" strokeWidth="3.2" />
+            <line x1="385" y1="300" x2="560" y2="300" stroke="#090d14" strokeWidth="3.2" />
+            <line x1="300" y1="385" x2="300" y2="560" stroke="#090d14" strokeWidth="3.2" />
+            {hud.weapon === 'rail' && (
+              <line x1="300" y1="40" x2="300" y2="215" stroke="#090d14" strokeWidth="2.8" />
             )}
 
-            {/* Hitmarker X (gold on headshot/KO) */}
+            {/* Fine inner hairlines */}
+            <line x1="215" y1="300" x2="292" y2="300" stroke="#0f172a" strokeWidth="1.2" />
+            <line x1="308" y1="300" x2="385" y2="300" stroke="#0f172a" strokeWidth="1.2" />
+            <line x1="300" y1="215" x2="300" y2="292" stroke="#0f172a" strokeWidth="1.2" />
+            <line x1="300" y1="308" x2="300" y2="385" stroke="#0f172a" strokeWidth="1.2" />
+
+            {/* Mil-dot windage & elevation ballistic hash marks */}
+            {[-64, -44, -24, 24, 44, 64].map((off) => (
+              <g key={`h_${off}`} stroke="#0f172a" strokeWidth="1.2">
+                <line x1={300 + off} y1="295" x2={300 + off} y2="305" />
+                <line x1="295" y1={300 + off} x2="305" y2={300 + off} />
+              </g>
+            ))}
+
+            {/* Illuminated tactical center dot / chevron */}
+            {hud.weapon === 'pulse' ? (
+              <path
+                d="M293 305 L300 298 L307 305"
+                fill="none"
+                stroke="#ef4444"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            ) : null}
+            <circle cx="300" cy="300" r="2.6" fill="#ef4444" />
+
+            {/* Hitmarker inside scope */}
             {hud.hitMarker.active && (
               <g
                 stroke={hud.hitMarker.headshot || hud.hitMarker.ko ? '#facc15' : '#ffffff'}
-                strokeWidth={hud.hitMarker.ko ? '3' : '2.4'}
+                strokeWidth={hud.hitMarker.ko ? '3.2' : '2.4'}
                 strokeLinecap="round"
               >
-                <line x1="14" y1="14" x2="20" y2="20" />
-                <line x1="34" y1="14" x2="28" y2="20" />
-                <line x1="14" y1="34" x2="20" y2="28" />
-                <line x1="34" y1="34" x2="28" y2="28" />
+                <line x1="286" y1="286" x2="294" y2="294" />
+                <line x1="314" y1="286" x2="306" y2="294" />
+                <line x1="286" y1="314" x2="294" y2="306" />
+                <line x1="314" y1="314" x2="306" y2="306" />
               </g>
             )}
+
+            {/* Subtle zoom readout inside lower optic */}
+            <text
+              x="300"
+              y={hud.weapon === 'rail' ? '485' : '500'}
+              textAnchor="middle"
+              fill="rgba(226, 232, 240, 0.72)"
+              fontSize="13"
+              fontFamily="JetBrains Mono, monospace"
+              fontWeight="700"
+              letterSpacing="2"
+            >
+              {hud.weapon === 'rail' ? '4.0x SNIPER OPTIC' : '2.0x TACTICAL OPTIC'}
+            </text>
           </svg>
         </div>
       )}
 
+      {/* Realistic Dynamic Tactical Crosshair (Hipfire + Scatter 1.4x Reflex Sight) */}
+      {hud.alive && !(hud.scoped && (hud.weapon === 'pulse' || hud.weapon === 'rail')) && (
+        (() => {
+          const gap = 4.5 + hud.crosshairSpread * 11;
+          const arm = hud.weapon === 'rail' ? 9 : 7.5;
+          const scatterR = hud.scoped ? 10.5 : 14 + hud.crosshairSpread * 8;
+          return (
+            <div
+              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            >
+              <svg viewBox="0 0 64 64" className="w-16 h-16">
+                {hud.weapon === 'scatter' ? (
+                  <>
+                    {/* Crisp shotgun choke ring with dark outline for sunlit readability */}
+                    <circle
+                      cx="32"
+                      cy="32"
+                      r={scatterR}
+                      fill="none"
+                      stroke="rgba(8, 12, 20, 0.78)"
+                      strokeWidth="3"
+                      strokeDasharray="9 5"
+                    />
+                    <circle
+                      cx="32"
+                      cy="32"
+                      r={scatterR}
+                      fill="none"
+                      stroke={hud.scoped ? '#f87171' : '#f8fafc'}
+                      strokeWidth="1.5"
+                      strokeDasharray="9 5"
+                    />
+                    <circle cx="32" cy="32" r={hud.scoped ? '2' : '1.5'} fill="#ef4444" />
+                  </>
+                ) : (
+                  <>
+                    {/* Dark contrast outline under hairlines */}
+                    <g stroke="rgba(8, 12, 20, 0.8)" strokeWidth="3.2" strokeLinecap="square">
+                      <line x1="32" y1={32 - gap - arm} x2="32" y2={32 - gap} />
+                      <line x1="32" y1={32 + gap} x2="32" y2={32 + gap + arm} />
+                      <line x1={32 - gap - arm} y1="32" x2={32 - gap} y2="32" />
+                      <line x1={32 + gap} y1="32" x2={32 + gap + arm} y2="32" />
+                    </g>
+                    {/* Crisp 1.4px tactical crosshair ticks */}
+                    <g stroke="#f8fafc" strokeWidth="1.4" strokeLinecap="square">
+                      <line x1="32" y1={32 - gap - arm} x2="32" y2={32 - gap} />
+                      <line x1="32" y1={32 + gap} x2="32" y2={32 + gap + arm} />
+                      <line x1={32 - gap - arm} y1="32" x2={32 - gap} y2="32" />
+                      <line x1={32 + gap} y1="32" x2={32 + gap + arm} y2="32" />
+                    </g>
+                    {/* Precision center red-dot pip */}
+                    <circle cx="32" cy="32" r="1.4" fill="#ef4444" />
+                  </>
+                )}
+
+                {/* Reload radial progress arc */}
+                {hud.reloading && (
+                  <circle
+                    cx="32"
+                    cy="32"
+                    r="21"
+                    fill="none"
+                    stroke="#facc15"
+                    strokeWidth="2.6"
+                    strokeDasharray={`${Math.round(hud.reloadRatio * 132)} 132`}
+                    transform="rotate(-90 32 32)"
+                  />
+                )}
+
+                {/* Hitmarker X (gold on headshot/kill) */}
+                {hud.hitMarker.active && (
+                  <g
+                    stroke={hud.hitMarker.headshot || hud.hitMarker.ko ? '#facc15' : '#ffffff'}
+                    strokeWidth={hud.hitMarker.ko ? '2.8' : '2.1'}
+                    strokeLinecap="round"
+                  >
+                    <line x1="21" y1="21" x2="27" y2="27" />
+                    <line x1="43" y1="21" x2="37" y2="27" />
+                    <line x1="21" y1="43" x2="27" y2="37" />
+                    <line x1="43" y1="43" x2="37" y2="37" />
+                  </g>
+                )}
+              </svg>
+            </div>
+          );
+        })()
+      )}
+
       {/* Top-Center Match Scoreboard & Timer Plaque */}
       <div className="fixed top-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2">
-        <div className="arena-plaque rounded-lg px-4 py-2 flex items-center gap-4 text-xs">
-          {hud.mode === 'teams' ? (
-            <div className="flex items-center gap-3">
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#fbbf24]">Sun</span>
-                <span className="font-mono-num text-xl font-bold text-white leading-none">{hud.sunScore}</span>
+        {hud.mode === 'teams' ? (
+          (() => {
+            const redRoster = hud.standings.filter((s) => s.team === 'sun');
+            const blueRoster = hud.standings.filter((s) => s.team === 'reef');
+            const redPct = Math.min(100, (hud.sunScore / Math.max(1, hud.matchTargetTags)) * 100);
+            const bluePct = Math.min(100, (hud.reefScore / Math.max(1, hud.matchTargetTags)) * 100);
+            return (
+              <div className="arena-plaque rounded-lg px-4 py-2 flex items-center gap-3.5 text-xs">
+                {/* Red Team Block (4v4) */}
+                <div className="flex flex-col items-end min-w-[104px]">
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1" aria-label={`Red team ${redRoster.length} players`}>
+                      {Array.from({ length: Math.max(4, redRoster.length) }).map((_, idx) => {
+                        const member = redRoster[idx];
+                        const isAlive = member ? member.alive : false;
+                        return (
+                          <span
+                            key={`r_${idx}`}
+                            className={`w-2 h-2 rounded-[2px] ${
+                              isAlive ? 'bg-[#ef4444]' : 'bg-slate-600/70'
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#f87171]">
+                      Red
+                    </span>
+                    <span className="font-mono-num text-xl font-bold text-white leading-none">
+                      {hud.sunScore}
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-xs bg-slate-800 overflow-hidden mt-1">
+                    <div
+                      className="h-full bg-[#ef4444] transition-all duration-150 ml-auto"
+                      style={{ width: `${redPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Center Clock & 60-Kill Milestone */}
+                <div className="flex flex-col items-center px-2 border-x border-white/15">
+                  <div className="font-mono-num text-lg font-bold text-white tracking-tight leading-none">
+                    {formatClock(hud.matchTimeRemaining)}
+                  </div>
+                  <div className="font-mono-num text-[10px] font-semibold uppercase tracking-wider text-slate-300 mt-1 whitespace-nowrap">
+                    4v4 · {hud.matchTargetTags} Kills
+                  </div>
+                </div>
+
+                {/* Blue Team Block (4v4) */}
+                <div className="flex flex-col items-start min-w-[104px]">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono-num text-xl font-bold text-white leading-none">
+                      {hud.reefScore}
+                    </span>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#60a5fa]">
+                      Blue
+                    </span>
+                    <div className="flex items-center gap-1" aria-label={`Blue team ${blueRoster.length} players`}>
+                      {Array.from({ length: Math.max(4, blueRoster.length) }).map((_, idx) => {
+                        const member = blueRoster[idx];
+                        const isAlive = member ? member.alive : false;
+                        return (
+                          <span
+                            key={`b_${idx}`}
+                            className={`w-2 h-2 rounded-[2px] ${
+                              isAlive ? 'bg-[#3b82f6]' : 'bg-slate-600/70'
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="w-full h-1.5 rounded-xs bg-slate-800 overflow-hidden mt-1">
+                    <div
+                      className="h-full bg-[#3b82f6] transition-all duration-150"
+                      style={{ width: `${bluePct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Squad & Room Info */}
+                <div className="hidden md:flex items-center gap-2 pl-2 border-l border-white/15 text-slate-300">
+                  <span
+                    className={`font-bold uppercase text-[11px] ${
+                      hud.localTeam === 'sun' ? 'text-[#f87171]' : 'text-[#60a5fa]'
+                    }`}
+                  >
+                    {hud.localTeam === 'sun' ? 'You: Red' : 'You: Blue'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono-num font-semibold text-[#38bdf8]">{hud.roomId}</span>
+                </div>
               </div>
-              <span className="text-slate-500 font-semibold">/</span>
-              <div className="flex items-baseline gap-1.5">
-                <span className="font-mono-num text-xl font-bold text-white leading-none">{hud.reefScore}</span>
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#38bdf8]">Reef</span>
-              </div>
-            </div>
-          ) : (
+            );
+          })()
+        ) : (
+          <div className="arena-plaque rounded-lg px-4 py-2 flex items-center gap-3.5 text-xs">
             <div className="flex items-baseline gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">Tags</span>
-              <span className="font-mono-num text-xl font-bold text-[#fbbf24] leading-none">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#fbbf24]">Kills</span>
+              <span className="font-mono-num text-xl font-bold text-white leading-none">
                 {hud.tags}
               </span>
-              <span className="font-mono-num text-xs text-slate-400">/ {hud.matchTargetTags}</span>
             </div>
-          )}
 
-          <div className="h-5 w-px bg-white/15" />
+            <div className="h-5 w-px bg-white/15" />
 
-          <div className="font-mono-num text-lg font-bold text-white tracking-tight leading-none">
-            {formatClock(hud.matchTimeRemaining)}
+            <div className="flex flex-col items-center">
+              <div className="font-mono-num text-lg font-bold text-white tracking-tight leading-none">
+                {formatClock(hud.matchTimeRemaining)}
+              </div>
+              <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 mt-0.5 whitespace-nowrap">
+                Solo Master
+              </div>
+            </div>
+
+            <div className="h-5 w-px bg-white/15 hidden sm:block" />
+
+            <div className="hidden sm:flex items-center gap-2 text-slate-300">
+              <span className="font-mono-num font-semibold text-[#38bdf8]">{hud.roomId}</span>
+              <span aria-hidden="true">·</span>
+              <span className="whitespace-nowrap">
+                <span className="font-mono-num font-semibold text-white">{hud.totalCombatants}</span>
+                <span className="font-mono-num text-slate-400">/{hud.maxPlayers}</span>
+              </span>
+              {topLeader && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="truncate max-w-[120px]">
+                    Lead: <strong className="text-white">{topLeader.name}</strong> ({topLeader.tags})
+                  </span>
+                </>
+              )}
+            </div>
           </div>
-
-          <div className="h-5 w-px bg-white/15 hidden sm:block" />
-
-          <div className="hidden sm:flex items-center gap-2 text-slate-300">
-            <span className="font-mono-num font-semibold text-[#38bdf8]">{hud.roomId}</span>
-            <span aria-hidden="true">·</span>
-            <span className="whitespace-nowrap">
-              <span className="font-mono-num font-semibold text-white">{hud.humanCount}</span> Online
-            </span>
-            {topLeader && hud.mode === 'ffa' && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="truncate max-w-[110px]">
-                  Lead: <strong className="text-white">{topLeader.name}</strong> ({topLeader.tags})
-                </span>
-              </>
-            )}
-          </div>
-        </div>
+        )}
 
         {/* Non-blocking aim hint when pointer is unlocked */}
-        {!hud.pointerLocked && hud.alive && (
+        {!hud.pointerLocked && hud.alive && !hud.scoped && (
           <div className="px-3 py-1 rounded bg-[#0d1522]/80 text-[11px] font-medium text-slate-200 border border-white/10">
-            Click arena to lock mouse aim · Drag or Q/E to turn
+            Click arena to lock aim · Right-Click / V Scope · Drag or Q/E to turn
           </div>
         )}
 
@@ -438,8 +668,54 @@ export const ArenaHud: React.FC<ArenaHudProps> = ({
           </button>
         </div>
 
-        {/* 3-Blaster Selector Strip */}
+        {/* 3-Weapon Selector Strip + Scope Toggle + Live Animated Skin Switcher */}
         <div className="flex items-center gap-1.5 pointer-events-auto">
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleScope();
+            }}
+            aria-label={hud.scoped ? 'Exit weapon scope' : 'Aim down scope'}
+            aria-pressed={hud.scoped}
+            title="Toggle Scope [Right-Click / V]"
+            className={`px-2.5 py-1.5 rounded-md border transition-colors cursor-pointer ${
+              hud.scoped
+                ? 'bg-[#ef4444]/25 border-[#f87171] text-white'
+                : 'bg-[#0d1522]/85 border-white/15 hover:border-white/40 text-slate-200 hover:text-white'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
+              <span className="font-mono-num text-[11px] font-bold text-[#f87171]">[V]</span>
+              <span className="text-xs font-semibold">
+                {hud.scoped ? `${hud.scopeZoom.toFixed(1)}x` : 'Scope'}
+              </span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onCycleSkin();
+            }}
+            aria-label={`Cycle blaster skin, current: ${WEAPON_SKINS[hud.weaponSkin].name}`}
+            title="Cycle Blaster Skin [T]"
+            className="px-2.5 py-1.5 rounded-md bg-[#0d1522]/85 border border-white/15 hover:border-white/40 text-slate-200 hover:text-white transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
+              <span
+                className="w-3 h-3 rounded-xs shrink-0 border border-white/30"
+                style={{ background: WEAPON_SKINS[hud.weaponSkin].swatchGradient }}
+                aria-hidden="true"
+              />
+              <span className="font-mono-num text-[11px] font-bold text-slate-400">[T]</span>
+              <span className="text-xs font-semibold">{WEAPON_SKINS[hud.weaponSkin].shortLabel}</span>
+            </div>
+          </button>
+
           {WEAPON_ORDER.map((wId) => {
             const spec = WEAPONS[wId];
             const active = hud.weapon === wId;
